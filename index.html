@@ -432,7 +432,7 @@
     const { useState, useEffect, useRef, useMemo, Fragment } = React;
 
     // 網頁版本時間：每次改版務必手動更新（不是頁面載入時間，是程式碼最後修改時間）
-    const APP_VERSION = '2026/11/26 09:25';
+    const APP_VERSION = '2026/11/30 17:23';
 
     /* ===================================================================
        共用工具
@@ -921,6 +921,57 @@
         lots675: split.ok ? amountToLots(split.v675, trigger675, 'ceil') : null,
         lots631: split.ok ? amountToLots(split.v631, trigger631, 'ceil') : null
       };
+    }
+
+    /* v15.3 每日快照（後端 saveDailySnapshot，FOS GAS 第 117 版）。
+       只接受下列 28 個 key，順序即試算表欄位順序；全部取呼叫端傳入的既有計算結果，
+       本函式只做「挑欄位、四捨五入、缺值不傳」，不另算任何公式。
+       不得包含帳號、密碼、token、身分證或帳戶號碼。 */
+    const DAILY_SNAPSHOT_KEYS = [
+      'index', 'c', 'c0050', 'c00733', 'l', 'mr', 'light', 'fortress', 'qd', 'qdDelta',
+      'p1', 'p1Target', 'deathBuffer', 'g160Index', 'g160Px675',
+      'moat', 'reserve', 'lcmMonths',
+      'usValue', 'usCost', 'usReturn', 'cryptoValue', 'cryptoCost', 'cryptoReturn',
+      'ethBtc', 'engineSplit', 'allocation', 'appVersion'
+    ];
+    function buildDailySnapshot(v) {
+      const x = v || {};
+      const fin = (n) => typeof n === 'number' && Number.isFinite(n);
+      const num = (n) => { const f = typeof n === 'number' ? n : parseFloat(n); return Number.isFinite(f) ? f : undefined; };
+      const rd = (n, d) => fin(n) ? Math.round(n * Math.pow(10, d)) / Math.pow(10, d) : undefined;
+      const cost = (c) => (c === '' || c === null || c === undefined) ? undefined : num(c);
+      const L = num(x.L), mrRaw = num(x.mrRaw), P1 = num(x.P1);
+      const zone = x.zone;
+      const light = zone === 'GREEN' ? '🟢' : zone === 'YELLOW' ? '🟡' : zone === 'RED' ? (x.recoveryBand ? '回復帶' : '🔴') : undefined;
+      const qdS = x.quickDrop && x.quickDrop.status;
+      const qd = qdS === 'active' ? '觸發' : qdS === 'clear' ? '未觸發' : '無法判定';
+      const qdDelta = (qdS === 'active' || qdS === 'clear') && fin(mrRaw) && fin(x.quickDrop.prevMr) ? rd(mrRaw - x.quickDrop.prevMr, 2) : undefined;
+      const g = x.guarantee160;
+      const gOk = g && g.status === 'ok';
+      const price675 = num(x.price675);
+      const idx = num(x.index);
+      const es = x.engineSplit || {};
+      const raw = {
+        index: idx > 0 ? idx : undefined,
+        c: num(x.C), c0050: num(x.c0050), c00733: num(x.c00733), l: L,
+        mr: L > 0 ? rd(mrRaw, 2) : undefined,
+        light, fortress: '未實作', qd, qdDelta,
+        p1: P1, p1Target: rd(num(x.p1Target), 0), deathBuffer: rd(num(x.deathBuffer), 0),
+        g160Index: gOk && fin(g.indexLevel) ? Math.round(g.indexLevel) : undefined,
+        g160Px675: gOk && price675 > 0 && fin(g.p1Mult) ? rd(price675 * g.p1Mult, 2) : undefined,
+        moat: num(x.moat), reserve: '未實作', lcmMonths: rd(num(x.lcmMonths), 1),
+        usValue: rd(num(x.usValue), 0), usCost: cost(x.usCost),
+        usReturn: cost(x.usCost) !== undefined && fin(es.usReturn) ? rd(es.usReturn * 100, 2) : undefined,
+        cryptoValue: rd(num(x.cryptoValue), 0), cryptoCost: cost(x.cryptoCost),
+        cryptoReturn: cost(x.cryptoCost) !== undefined && fin(es.cryptoReturn) ? rd(es.cryptoReturn * 100, 2) : undefined,
+        ethBtc: num(x.ethBtc) > 0 ? num(x.ethBtc) : undefined,   // 價格缺（比值 0）→ 不傳
+        engineSplit: typeof x.engineSplitLabel === 'string' && x.engineSplitLabel ? x.engineSplitLabel : undefined,
+        allocation: typeof x.allocation === 'string' && x.allocation ? x.allocation : undefined,
+        appVersion: typeof x.appVersion === 'string' ? x.appVersion : undefined
+      };
+      const out = {};
+      DAILY_SNAPSHOT_KEYS.forEach(k => { if (raw[k] !== undefined && raw[k] !== null) out[k] = raw[k]; });
+      return out;
     }
 
     // §4.3.3 MR < 130% → 追繳面板（兩選項並列、不排序、不推薦）
@@ -2019,11 +2070,12 @@
       // v12.18 — 大盤指數自動抓取：卡片載入時打一次唯讀端點(?action=marketIndex，不需WRITE_SECRET)，
       // 成功才覆蓋顯示值；失敗(success:false或拋錯)靜默維持原值，欄位本身仍可手動輸入覆寫
       const [isFetchingIndex, setIsFetchingIndex] = useState(false);
+      const lastFetchedIndexRef = useRef(null);   // 每日快照用：最近一次抓到的加權指數（不含手動輸入）
       const fetchMarketIndex = () => {
         setIsFetchingIndex(true);
         fetch(GAS_URL_FOS + '?action=marketIndex')
           .then(res => res.json())
-          .then(data => { if (data && data.success) setCrashIndexInput(String(data.index)); })
+          .then(data => { if (data && data.success) { setCrashIndexInput(String(data.index)); lastFetchedIndexRef.current = parseFloat(data.index); } })
           .catch(err => console.warn('[MarketIndex] 讀取失敗:', err))
           .finally(() => setIsFetchingIndex(false));
       };
@@ -2598,11 +2650,15 @@
       const bCryptoValueTwd = (parseFloat(formDataB.eth) || 0) + (parseFloat(formDataB.btc) || 0);
       const engineSplit = decideEngineSplit(bUsValueTwd, formDataB.usCost, bCryptoValueTwd, formDataB.cryptoCost);
       const pctOf = (r) => Math.round(r * 100);
-      const engineSplitLabel = engineSplit.mode === 'default'
-        ? t(`美股 ${pctOf(engineSplit.stock)}%／加密 ${pctOf(engineSplit.crypto)}%（預設：成本未填或報酬相同）`, `US ${pctOf(engineSplit.stock)}% / crypto ${pctOf(engineSplit.crypto)}% (default: cost blank or equal returns)`)
+      // tr：畫面用 t（隨語言）；每日快照用 zhOnly（一律中文，給秘書讀）
+      const zhOnly = (zh) => zh;
+      const mkEngineSplitLabel = (tr) => engineSplit.mode === 'default'
+        ? tr(`美股 ${pctOf(engineSplit.stock)}%／加密 ${pctOf(engineSplit.crypto)}%（預設：成本未填或報酬相同）`, `US ${pctOf(engineSplit.stock)}% / crypto ${pctOf(engineSplit.crypto)}% (default: cost blank or equal returns)`)
         : engineSplit.mode === 'crypto-behind'
-        ? t(`美股 ${pctOf(engineSplit.stock)}%／加密 ${pctOf(engineSplit.crypto)}%（加密落後）`, `US ${pctOf(engineSplit.stock)}% / crypto ${pctOf(engineSplit.crypto)}% (crypto behind)`)
-        : t(`美股 ${pctOf(engineSplit.stock)}%／加密 ${pctOf(engineSplit.crypto)}%（美股落後）`, `US ${pctOf(engineSplit.stock)}% / crypto ${pctOf(engineSplit.crypto)}% (US behind)`);
+        ? tr(`美股 ${pctOf(engineSplit.stock)}%／加密 ${pctOf(engineSplit.crypto)}%（加密落後）`, `US ${pctOf(engineSplit.stock)}% / crypto ${pctOf(engineSplit.crypto)}% (crypto behind)`)
+        : tr(`美股 ${pctOf(engineSplit.stock)}%／加密 ${pctOf(engineSplit.crypto)}%（美股落後）`, `US ${pctOf(engineSplit.stock)}% / crypto ${pctOf(engineSplit.crypto)}% (US behind)`);
+      const engineSplitLabel = mkEngineSplitLabel(t);
+      const engineSplitLabelZh = mkEngineSplitLabel(zhOnly);
       const escapeVal = parseFloat(escapeAmount) || 0;
       const stockInject = escapeVal * engineSplit.stock;
       const splitResult = fixedRatioSplit(stockInject, injectionFrozen, muskConv.forceQldOnly);
@@ -2615,7 +2671,7 @@
         const payload = { lAmount: L, c0050, c00733, p1Value: P1, btcPrice: currentBtc, ethPrice: currentEth, p2Usdt: formData.p2Usdt, nominalMR, p1Ratio, ethBtcRatio: ethBtcRatio };
         setHistory([{ dateId: `(SYNC) ${localISOTime}`, ...payload }, ...history].slice(0, 10));
         setTerminalMsg('>> SYNCING...');
-        try { const res = await gasAPI('saveFOSData', payload); if (res.success) { safeRemoveStorage(FORM_EDITED_AT_KEY); setFormStale(null); fetchHistory(); setTerminalMsg('>> DONE.'); } else throw new Error(); }
+        try { const res = await gasAPI('saveFOSData', payload); if (res.success) { safeRemoveStorage(FORM_EDITED_AT_KEY); setFormStale(null); fetchHistory(); setTerminalMsg('>> DONE.'); sendDailySnapshot(); } else throw new Error(); }
         catch (err) { setHistory(previousHistory); setTerminalMsg('>> FAILED.'); }
       };
 
@@ -2654,6 +2710,7 @@
         if (aOk && bOk) {
           setInjectDone({ a: false, b: false });
           setTerminalMsg('>> A + B INJECTED.');
+          sendDailySnapshot();
           const rate = parseFloat(formDataB.usdRate) || 32.5;
           const usStockUsdSum = (parseFloat(formDataB.tsla) || 0) + (parseFloat(formDataB.qld) || 0) + (parseFloat(formDataB.spcx) || 0);
           const usStockTwd = Math.round(usStockUsdSum * rate);
@@ -2807,6 +2864,55 @@
       const rescue160 = calcRescuePaths({ C, L, P1, beta: portfolioBeta, lineMR: GUARANTEE_LINE_MR, redMR: MR_RED_CEILING, targetMR: MR_RECOVERY_EXIT, fullP1: true });
       const guarantee160 = calcGuaranteeLine160({ C, L, beta: portfolioBeta, index: parseFloat(crashIndexInput) || 0 });
       const marginCallActive = L > 0 && needsMarginCallPanel(nominalMRRaw);
+
+      /* 資金分配指令（原在卡片 render 內，提到元件層供卡片與每日快照共用，算式未改） */
+      // 用一筆「代表性金額」問共用函式：下一塊錢會流向哪裡，就是當前指令
+      const allocProbe = allocateExternalFunds(1, {
+        zone: mrZoneInfo.zone, quickDropActive, cmTarget, cmCash, L, P1, c0050, c00733, engineSplit
+      });
+      const allocNextStep = allocProbe.steps[0] || 'growth';
+      const mkAllocLabel = (tr, esLabel) => ({
+        cash: tr('100% 補現金護城河', '100% TO CASH MOAT'),
+        p1: tr('100% 買 P1', '100% BUY P1'),
+        balance: tr(`1:1 天平校準・買 ${allocProbe.balanceTarget}`, `1:1 REBALANCE · ${allocProbe.balanceTarget}`),
+        growth: tr(`成長部位｜${esLabel}`, `GROWTH | ${esLabel}`),
+        repay: tr('100% 償還質押本金', '100% REPAY PRINCIPAL')
+      }[allocNextStep]);
+      const allocLabel = mkAllocLabel(t, engineSplitLabel);
+      const allocLabelZh = mkAllocLabel(zhOnly, engineSplitLabelZh);
+      /* LCM 月數（原在 LCM 卡 render 內，提到元件層，算式未改；月付即 debtMonthlyTotal） */
+      const { deathLine: lcmDeathLine, p1Available: lcmP1Available, totalLiquid: lcmTotalLiquid } = calcAvailableBuffer(P1, L, cmCash);
+      const lcmHasDebt = debtMonthlyTotal > 0;
+      const lcmMonths = lcmHasDebt ? (lcmTotalLiquid / debtMonthlyTotal) : null;
+
+      /* v15.3 每日快照：A 存檔成功、INJECT A + B 成功後各送一次。
+         不 await、不擋主流程；失敗只 console.warn 一行。顯示快取／寫入鎖定期間不送。
+         saveDailySnapshot 不在讀取重試白名單內（寫入類不重試）。 */
+      const sendDailySnapshot = () => {
+        if (writeLocked) return;
+        let snap;
+        try {
+          snap = buildDailySnapshot({
+            index: lastFetchedIndexRef.current,
+            C, c0050, c00733, L, mrRaw: nominalMRRaw,
+            zone: mrZoneInfo.zone, recoveryBand: !!mrZoneInfo.recoveryBand,
+            quickDrop: mrQuickDrop,
+            P1, p1Target: L * P1_TARGET_RATIO, deathBuffer: P1 - L * DEATH_LINE_RATIO,
+            guarantee160, price675: p1CalcInputs.price00675L,
+            moat: cmCash, lcmMonths,
+            usValue: bUsValueTwd, usCost: formDataB.usCost,
+            cryptoValue: bCryptoValueTwd, cryptoCost: formDataB.cryptoCost,
+            engineSplit, engineSplitLabel: engineSplitLabelZh,   // 文字一律中文，不隨畫面語言
+            ethBtc: Number(ethBtcRatio), allocation: allocLabelZh, appVersion: APP_VERSION
+          });
+        } catch (e) {
+          console.warn('[DailySnapshot] 組裝失敗：', e && e.message);
+          return;
+        }
+        gasAPI('saveDailySnapshot', snap)
+          .then(res => { if (!res || !res.success) console.warn('[DailySnapshot] 後端未寫入：', res && res.message); })
+          .catch(err => console.warn('[DailySnapshot] 送出失敗：', err && err.message));
+      };
       // 觸價單依 260% 應執行線、目前選擇路徑的實際執行金額
       const rescueOrders = rescue260.status === 'ok' ? calcRescueOrders({
         amount: (rescuePath === 'A' ? rescue260.a : rescue260.b).exec, mult: rescue260.mult,
@@ -4840,9 +4946,7 @@ Build the wall first. Attack second.`)}
               // (lcmMonthlyDebtSource / lcmMonthlyDebtEffective 已提前宣告於現金護城河卡之前，兩卡共用)
               // ERG準備工作一 — 改呼叫共用函式 calcAvailableBuffer（逐字搬自原本這三行算式，
               // 未改變任何運算順序，數字應與遷移前完全一致）
-              const { deathLine: lcmDeathLine, p1Available: lcmP1Available, totalLiquid: lcmTotalLiquid } = calcAvailableBuffer(P1, L, cmCash);
-              const lcmHasDebt = lcmMonthlyDebtEffective > 0;
-              const lcmMonths = lcmHasDebt ? (lcmTotalLiquid / lcmMonthlyDebtEffective) : null;
+              // lcmDeathLine／lcmP1Available／lcmTotalLiquid／lcmHasDebt／lcmMonths 已提到元件層（與每日快照共用）
               const lcmZoneKey = !lcmHasDebt ? 'na' : (lcmMonths >= 9 ? 'green' : (lcmMonths >= 6 ? 'yellow' : 'red'));
               const lcmZoneStyles = {
                 green: { box: 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-600 dark:text-emerald-400', label: t('🟢 充足', '🟢 SUFFICIENT') },
@@ -4899,18 +5003,7 @@ Build the wall first. Attack second.`)}
                  P1 目標唯一為 1/3 L，指令內容改由共用的 allocateExternalFunds 推導，
                  與 FIAT 注入視窗共用同一套規則（兩邊不會再各說各話）。 */
               const allocP1Target = L * P1_TARGET_RATIO;
-              // 用一筆「代表性金額」問共用函式：下一塊錢會流向哪裡，就是當前指令
-              const allocProbe = allocateExternalFunds(1, {
-                zone: mrZoneInfo.zone, quickDropActive, cmTarget, cmCash, L, P1, c0050, c00733, engineSplit
-              });
-              const allocNextStep = allocProbe.steps[0] || 'growth';
-              const allocLabel = {
-                cash: t('100% 補現金護城河', '100% TO CASH MOAT'),
-                p1: t('100% 買 P1', '100% BUY P1'),
-                balance: t(`1:1 天平校準・買 ${allocProbe.balanceTarget}`, `1:1 REBALANCE · ${allocProbe.balanceTarget}`),
-                growth: t(`成長部位｜${engineSplitLabel}`, `GROWTH | ${engineSplitLabel}`),
-                repay: t('100% 償還質押本金', '100% REPAY PRINCIPAL')
-              }[allocNextStep];
+              // allocProbe／allocNextStep／allocLabel 已提到元件層（與每日快照共用）
               const allocBorderClass = { cash: 'border-amber-500', p1: 'border-sky-500', balance: 'border-teal-500', growth: 'border-emerald-500', repay: 'border-rose-500' }[allocNextStep];
               const allocDotClass = { cash: 'bg-amber-500', p1: 'bg-sky-500', balance: 'bg-teal-500', growth: 'bg-emerald-500', repay: 'bg-rose-500' }[allocNextStep];
               const allocTier = allocNextStep === 'repay' ? 'danger' : 'standard';

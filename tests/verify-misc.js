@@ -94,6 +94,7 @@ async function runInjectScenario(aBehavior, bBehavior, initialDone) {
             setIsInjecting, writeLocked, isInjecting, L, c0050, c00733, P1, currentBtc, currentEth,
             nominalMR, p1Ratio, ethBtcRatio, formData, formDataB, FORM_EDITED_AT_KEY, setFormStale } = this;
     const bPayload = () => formDataB;
+    const sendDailySnapshot = () => {};
     const injectDone = this.injectDone;
     ${injectSrc}
     await handleInjectAll();
