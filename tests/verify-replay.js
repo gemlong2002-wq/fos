@@ -138,7 +138,7 @@ const M = eval(deps + `; ({
   buildAthStreaks, replayComboTier, replaySegmentUp, replaySegmentColor,
   replayHistoryAlpha, buildCometTrail,
   findNearestReplayIndex, buildReplayTooltip, placeReplayTooltip,
-  replayFzPx, replayFzCss,
+  replayFzPx, replayFzCss, buildReplayLowLine,
   K: { STEP: ASSET_REPLAY_MILESTONE_STEP, TIERS: ASSET_REPLAY_DRAWDOWN_TIERS,
        MIN_DD: ASSET_REPLAY_SEGMENT_MIN_DRAWDOWN, GAP: ASSET_REPLAY_GAP_DAYS,
        NOTE: ASSET_REPLAY_NOTE_MAX, HOLD: ASSET_REPLAY_EVENT_HOLD_MS,
@@ -1213,6 +1213,56 @@ chk('曲線觸控區以 passive:false 註冊 touchstart／touchmove',
   H.includes("el.addEventListener('touchstart', stop, { passive: false });") && H.includes("el.addEventListener('touchmove', stop, { passive: false });"), true);
 chk('播放中不攔截（維持點畫面暫停）', H.includes('if (!el || playing) return;'), true);
 chk('寬窄兩版曲線容器都掛 chartBoxRef', (H.match(/<div ref=\{chartBoxRef\}/g) || []).length, 2);
+console.log('');
+console.log('【本段低點 buildReplayLowLine】每筆對應的本段低點與「距本段低點%」');
+/* 規則：value ≥ 前高 → 更新前高、這段結束（null）；自前高回檔 ≥ 10%（含等於）起這段成立，
+   成立後每筆回傳 { peak, low = 自前高以來已抵達的最低值, fromLow = 該筆 ÷ low − 1 }，不內插。
+   S1（萬）：480 520 1000 1100 900 750 1150 700 2000
+     i0 480：第一筆即前高 → null
+     i1 520 ≥ 480、i2 1000 ≥ 520、i3 1100 ≥ 1000 → 都是新前高 → null
+     i4 900：(1100 − 900) ÷ 1100 = 18.18% ≥ 10% → 成立；low = 900；fromLow = 900 ÷ 900 − 1 = 0；新低
+     i5 750：low = min(900, 750) = 750；fromLow = 0；新低；前高仍 1100
+     i6 1150 ≥ 1100 → 收復、新前高 → null
+     i7 700：(1150 − 700) ÷ 1150 = 39.13% → 成立；low = 700；fromLow = 0；前高 1150
+     i8 2000 ≥ 1150 → null */
+const ll1 = M.buildReplayLowLine(s1);
+const lowOf = (ll) => ll.map((x) => x ? Math.round(x.low / 10000) : '-').join(' ');
+chk('S1 每筆本段低點（萬）', lowOf(ll1), '- - - - 900 750 - 700 -');
+chk('S1 每筆當時前高（萬）', ll1.map((x) => x ? Math.round(x.peak / 10000) : '-').join(' '), '- - - - 1100 1100 - 1150 -');
+chk('S1 距本段低點%（i4／i5／i7 皆 0）', [ll1[4].fromLow, ll1[5].fromLow, ll1[7].fromLow].join('/'), '0/0/0');
+chk('S1 新低旗標 i4／i5／i7', [ll1[4].newLow, ll1[5].newLow, ll1[7].newLow].join('/'), 'true/true/true');
+/* S2（萬）：1000 1100 990 950 1120 1080 1130
+     i0 null；i1 1100 ≥ 1000 → null
+     i2 990：(1100 − 990) ÷ 1100 = 10.0000%（等於門檻，與既有 crash 判定同用 ≥）→ 成立；low 990；fromLow 0
+     i3 950：low 950；fromLow 0
+     i4 1120 ≥ 1100 → null
+     i5 1080：(1120 − 1080) ÷ 1120 = 3.57% < 10% → 未成立 → null（淺回檔不顯示）
+     i6 1130 ≥ 1120 → null */
+const ll2 = M.buildReplayLowLine(s2);
+chk('S2 每筆本段低點（萬）', lowOf(ll2), '- - 990 950 - - -');
+chk('S2 i2 回檔正好 10% 即成立', ll2[2] !== null, true);
+chk('S2 i5 淺回檔 3.57% 不成立', ll2[5], null);
+chk('S2 距本段低點% i2／i3', [ll2[2].fromLow, ll2[3].fromLow].join('/'), '0/0');
+/* 補充序列（：段內反彈，fromLow > 0）萬：1000 950 850 800 880 1000
+     i1 950：回檔 5% 未成立 → null（但已計入本段最低 950）
+     i2 850：回檔 15% → 成立；low = min(950, 850) = 850；fromLow 0；新低
+     i3 800：low 800；fromLow 0；新低
+     i4 880：low 仍 800；fromLow = 880 ÷ 800 − 1 = 0.10 → +10.0%；非新低
+     i5 1000 ≥ 1000 → 收復 → null */
+const sLow = M.toReplaySeries([
+  { 日期: '20260101', 總資產: 10000000 }, { 日期: '20260201', 總資產: 9500000 },
+  { 日期: '20260301', 總資產: 8500000 }, { 日期: '20260401', 總資產: 8000000 },
+  { 日期: '20260501', 總資產: 8800000 }, { 日期: '20260601', 總資產: 10000000 }]);
+const ll3 = M.buildReplayLowLine(sLow);
+chk('補充 每筆本段低點（萬）', lowOf(ll3), '- - 850 800 800 -');
+chk('補充 i4 距本段低點 +10.0%', (ll3[4].fromLow * 100).toFixed(1), '10.0');
+chk('補充 i4 非新低（不閃）', ll3[4].newLow, false);
+chk('補充 i5 收復前高 → 兩線消失', ll3[5], null);
+chk('空序列 → 空陣列', JSON.stringify(M.buildReplayLowLine([])), '[]');
+chk('畫面：綠線用 REPLAY_GREEN、標籤「本段低點」', H.includes("ctx.strokeStyle = REPLAY_GREEN;") && H.includes("'本段低點 ' + Math.round(lowRef.current / 10000).toLocaleString() + ' 萬'"), true);
+chk('畫面：創新低只閃線（不震動、不出字卡）', /if \(ll\.newLow\) lowFlashUntilRef\.current = now \+ 450;/.test(H), true);
+chk('畫面：小卡「距本段低點」只在段內', H.includes("{hoverLow && tipRow('距本段低點'"), true);
+chk('畫面：懸停時畫布線讓位給該筆當時的線', (H.match(/&& !hoverActiveRef\.current\)/g) || []).length, 2);
 console.log('');
 console.log(fail === 0 ? '>>> 全部通過' : '>>> ' + fail + ' 組失敗');
 process.exit(fail === 0 ? 0 : 1);

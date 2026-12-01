@@ -432,7 +432,7 @@
     const { useState, useEffect, useRef, useMemo, Fragment } = React;
 
     // 網頁版本時間：每次改版務必手動更新（不是頁面載入時間，是程式碼最後修改時間）
-    const APP_VERSION = '2026/11/30 17:23';
+    const APP_VERSION = '2026/12/01 14:02';
 
     /* ===================================================================
        共用工具
@@ -6088,6 +6088,26 @@ Build the wall first. Attack second.`)}
        · peak：該筆之前含該筆的最高值；ddFromPeak＝(peak − value) ÷ peak
        · isNewHigh：第 2 筆起嚴格大於之前所有紀錄（與創新高 ath 同一判定）
        · note：沿用 truncateReplayNote 的截斷規則 */
+    /* 本段低點：每筆對應「目前這段回檔（自前高起算）以來已抵達紀錄中的最低值」，不內插。
+       回檔段判定與播放主迴圈的前高／雨景完全相同：
+         · value ≥ 前高 → 更新前高、結束這段（回傳 null）
+         · 自前高回檔 ≥ ASSET_REPLAY_SEGMENT_MIN_DRAWDOWN（含等於）→ 這段成立，之後到收復前都成立
+       回傳陣列，每筆為 null（不在 ≥10% 回檔段內）或
+         { peak: 當時前高, low: 本段低點, fromLow: 該筆 ÷ 本段低點 − 1, newLow: 該筆即本段新低 } */
+    const buildReplayLowLine = (series) => {
+        const out = [];
+        let peak = null, low = null, active = false;
+        for (let i = 0; i < (Array.isArray(series) ? series.length : 0); i++) {
+            const v = series[i].value;
+            if (peak === null || v >= peak) { peak = v; low = null; active = false; out.push(null); continue; }
+            const isNewLow = low === null || v < low;
+            low = low === null ? v : Math.min(low, v);
+            if (!active && peak > 0 && (peak - v) / peak >= ASSET_REPLAY_SEGMENT_MIN_DRAWDOWN) active = true;
+            out.push(active ? { peak: peak, low: low, fromLow: low > 0 ? v / low - 1 : 0, newLow: isNewLow } : null);
+        }
+        return out;
+    };
+
     const buildReplayTooltip = (series, idx) => {
         const n = Array.isArray(series) ? series.length : 0;
         const i = Number(idx);
@@ -6330,6 +6350,7 @@ Build the wall first. Attack second.`)}
         // 一開始播放（或重播）就收起提示
         useEffect(() => { if (playing) setHover(null); }, [playing]);
         const athStreaks = useMemo(() => buildAthStreaks(series), [series]);
+        const lowLine = useMemo(() => buildReplayLowLine(series), [series]);
         // 連擊：k＝目前連續創高筆數；out＝正在縮小淡出（斷連擊）。reduced-motion 直接顯示最後一筆的連擊
         const [combo, setCombo] = useState(() => ({
             k: reduced && athStreaks.combo.length ? athStreaks.combo[athStreaks.combo.length - 1] : 0, out: false
@@ -6392,6 +6413,9 @@ Build the wall first. Attack second.`)}
         const rainRef = useRef(false);        // 回檔氣氛開關
         const rainAlphaRef = useRef(0);       // 暗角／雨量的漸變
         const peakRef = useRef(0);            // 已抵達的前高（不用內插值）
+        const lowRef = useRef(0);             // 本段低點（已抵達紀錄中的最低值；收復後保留供淡出）
+        const lowFlashUntilRef = useRef(0);   // 創新低時綠線短暫閃一下
+        const hoverActiveRef = useRef(false); // 播完後懸停中：畫布上的前高／低點線讓給「該筆當時」的線
         const progRef = useRef(0);            // 連續進度（可為小數）
         const pausedRef = useRef(false);
         const headRef = useRef({ x: 0, y: 0, ok: false });   // 折線頭在特效畫布的座標
@@ -6473,6 +6497,8 @@ Build the wall first. Attack second.`)}
 
             progRef.current = 0;
             peakRef.current = series[0].value;
+            lowRef.current = 0;
+            lowFlashUntilRef.current = 0;
             rainRef.current = false;
             rainAlphaRef.current = 0;
             athGlowUntilRef.current = 0;
@@ -6514,6 +6540,12 @@ Build the wall first. Attack second.`)}
                 } else if (prevPeak > 0
                     && (prevPeak - v) / prevPeak >= ASSET_REPLAY_SEGMENT_MIN_DRAWDOWN) {
                     rainRef.current = true;
+                }
+                // 本段低點：在回檔段內才更新；創新低閃一下（不震動、不出字卡、不停留）
+                const ll = lowLine[j];
+                if (ll) {
+                    lowRef.current = ll.low;
+                    if (ll.newLow) lowFlashUntilRef.current = now + 450;
                 }
 
                 const ev = pickReplayEvent(events[j]);
@@ -6787,7 +6819,7 @@ Build the wall first. Attack second.`)}
                 }
 
                 // 回檔氣氛：前高金色虛線
-                if (rainAlphaRef.current > 0.02 && peakRef.current > 0) {
+                if (rainAlphaRef.current > 0.02 && peakRef.current > 0 && !hoverActiveRef.current) {
                     const py = g.yAt(peakRef.current);
                     ctx.save();
                     ctx.globalAlpha = Math.min(1, rainAlphaRef.current);
@@ -6803,6 +6835,34 @@ Build the wall first. Attack second.`)}
                     ctx.textAlign = 'left';
                     ctx.fillText('前高 ' + Math.round(peakRef.current / 10000).toLocaleString() + ' 萬',
                         g.padL + 2, Math.max(g.padT + 9, py - 4));
+                    ctx.restore();
+                }
+
+                /* 回檔氣氛：本段低點綠色虛線（與前高同時出現；收復時隨雨景淡出）。
+                   標籤放線的下方（前高標籤在其線上方，兩者不會上下重疊），
+                   左右放在折線頭的另一側，避免壓到折線頭。 */
+                if (rainAlphaRef.current > 0.02 && lowRef.current > 0 && !hoverActiveRef.current) {
+                    const ly = g.yAt(lowRef.current);
+                    const nowMs = window.performance ? performance.now() : Date.now();
+                    const flashing = lowFlashUntilRef.current > nowMs;
+                    const fzLow = wideRef.current ? replayFzPx(13.5, window.innerWidth) : 10;
+                    ctx.save();
+                    ctx.globalAlpha = flashing ? 1 : Math.min(1, rainAlphaRef.current);
+                    ctx.setLineDash([6, 5]);
+                    ctx.strokeStyle = REPLAY_GREEN;
+                    ctx.lineWidth = flashing ? 2.4 : 1.2;
+                    if (flashing) { ctx.shadowColor = REPLAY_GREEN; ctx.shadowBlur = 14; }
+                    ctx.beginPath();
+                    ctx.moveTo(g.padL, ly);
+                    ctx.lineTo(w - g.padR, ly);
+                    ctx.stroke();
+                    ctx.setLineDash([]);
+                    ctx.shadowBlur = 0;
+                    ctx.fillStyle = REPLAY_GREEN;
+                    const headRight = hx > (g.padL + (w - g.padR)) / 2;
+                    ctx.textAlign = headRight ? 'left' : 'right';
+                    ctx.fillText('本段低點 ' + Math.round(lowRef.current / 10000).toLocaleString() + ' 萬',
+                        headRight ? g.padL + 2 : w - g.padR - 2, Math.min(h - 3, ly + fzLow + 3));
                     ctx.restore();
                 }
 
@@ -7109,13 +7169,15 @@ Build the wall first. Attack second.`)}
                 paperUntilRef.current = 0;
                 rainRef.current = false;
                 rainAlphaRef.current = 0;
+                lowRef.current = 0;
+                lowFlashUntilRef.current = 0;
                 athGlowUntilRef.current = 0;
                 finalGlowUntilRef.current = 0;
                 setShakeLv(0);   // 播到一半關掉時，不讓震動狀態殘留到下次開啟
                 if (flashElRef.current) flashElRef.current.style.opacity = '0';
                 if (dimElRef.current) dimElRef.current.style.opacity = '0';
             };
-        }, [runId, enough, reduced, series, events, gaps, athCounts, minorMarks, stepDurs, athStreaks]);
+        }, [runId, enough, reduced, series, events, gaps, athCounts, minorMarks, stepDurs, athStreaks, lowLine]);
 
         /* reduced-motion：不跑迴圈，只靜態畫出最後一格（無任何特效），
            但總結面板照樣顯示（工單 G）。 */
@@ -7234,14 +7296,33 @@ Build the wall first. Attack second.`)}
             style: hoverOn ? { touchAction: 'none' } : undefined
         };
         const hoverTip = hover && hoverOn ? buildReplayTooltip(series, hover.idx) : null;
+        const hoverLow = hoverTip ? lowLine[hover.idx] : null;   // 該筆不在 ≥10% 回檔段內 → null
+        hoverActiveRef.current = !!hoverTip;
         let hoverMarks = null;
         if (hoverTip && lineRef.current) {
             const cvw = lineRef.current.clientWidth, cvh = lineRef.current.clientHeight;
             const g = replayGeom(cvw, cvh, series);
             const mx = g.xAt(hoverTip.ts), my = g.yAt(hoverTip.value);
             const dotColor = hoverTip.first || hoverTip.up ? REPLAY_RED : REPLAY_GREEN;
+            const lvFz = wide ? replayFzCss(13.5) : '10px';
+            const levelLine = (value, color, label, below, alignRight) => {
+                const y = g.yAt(value);
+                return (
+                    <React.Fragment>
+                        <div className="absolute pointer-events-none"
+                             style={{ left: g.padL, width: Math.max(0, cvw - g.padL - g.padR), top: y, height: 0,
+                                      borderTop: '1.2px dashed ' + color, zIndex: 2 }}></div>
+                        <div className="absolute pointer-events-none font-mono whitespace-nowrap"
+                             style={Object.assign({ color: color, fontSize: lvFz, lineHeight: 1, zIndex: 2 },
+                                 below ? { top: Math.min(cvh - 14, y + 3) } : { top: Math.max(0, y - 14) },
+                                 alignRight ? { right: g.padR + 2 } : { left: g.padL + 2 })}>{label}</div>
+                    </React.Fragment>
+                );
+            };
             hoverMarks = (
                 <React.Fragment>
+                    {hoverLow && levelLine(hoverLow.peak, REPLAY_GOLD, '前高 ' + Math.round(hoverLow.peak / 10000).toLocaleString() + ' 萬', false, false)}
+                    {hoverLow && levelLine(hoverLow.low, REPLAY_GREEN, '本段低點 ' + Math.round(hoverLow.low / 10000).toLocaleString() + ' 萬', true, mx < (g.padL + cvw - g.padR) / 2)}
                     <div className="absolute pointer-events-none"
                          style={{ left: mx, top: g.padT, height: Math.max(0, cvh - g.padT - g.padB), width: 0,
                                   borderLeft: '1px dashed rgba(255,255,255,0.35)', zIndex: 2 }}></div>
@@ -7271,6 +7352,7 @@ Build the wall first. Attack second.`)}
                 {tipRow('距當時前高', hoverTip.isNewHigh ? '歷史新高'
                     : (hoverTip.first ? '—' : '−' + (hoverTip.ddFromPeak * 100).toFixed(1) + '%'),
                     hoverTip.isNewHigh ? REPLAY_GOLD : (hoverTip.first ? 'rgba(255,255,255,0.75)' : REPLAY_GREEN))}
+                {hoverLow && tipRow('距本段低點', '+' + (hoverLow.fromLow * 100).toFixed(1) + '%', REPLAY_GREEN)}
                 {hoverTip.note && (
                     <div className="pt-1" style={{ color: 'rgba(255,255,255,0.8)', borderTop: '1px solid rgba(255,255,255,0.12)' }}>{hoverTip.note}</div>
                 )}
