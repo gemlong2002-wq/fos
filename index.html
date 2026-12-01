@@ -432,7 +432,7 @@
     const { useState, useEffect, useRef, useMemo, Fragment } = React;
 
     // 網頁版本時間：每次改版務必手動更新（不是頁面載入時間，是程式碼最後修改時間）
-    const APP_VERSION = '2026/12/01 14:02';
+    const APP_VERSION = '2026/12/01 15:21';
 
     /* ===================================================================
        共用工具
@@ -2153,8 +2153,11 @@
           } catch (e) {}
         };
         fetchCrypto();
-        const interval = setInterval(fetchCrypto, 10000);
-        return () => clearInterval(interval);
+        // 省電：分頁在背景時跳過；切回前景立刻補抓一次
+        const interval = setInterval(() => { if (!document.hidden) fetchCrypto(); }, 10000);
+        const onVis = () => { if (!document.hidden) fetchCrypto(); };
+        document.addEventListener('visibilitychange', onVis);
+        return () => { clearInterval(interval); document.removeEventListener('visibilitychange', onVis); };
       }, []);
 
       useEffect(() => { safeSetStorage('fos_radarRange', radarRange); }, [radarRange]);
@@ -5328,6 +5331,7 @@ Build the wall first. Attack second.`)}
             if (isNaN(actualTarget)) return;
             let initTimer = setTimeout(() => { setDisplayTarget(actualTarget); }, 50);
             const rollInterval = setInterval(() => {
+                if (document.hidden) return;   // 省電：背景分頁不滾動
                 const staggerDelay = Math.random() * 800;
                 setTimeout(() => {
                     setTransitionStyle('transform 0.4s cubic-bezier(0.5, 0, 0.5, 1)');
@@ -6424,6 +6428,9 @@ Build the wall first. Attack second.`)}
         const finalGlowUntilRef = useRef(0);  // 結尾整條曲線發光到何時
 
         useEffect(() => { pausedRef.current = paused; }, [paused]);
+        // 省電：回放迴圈休眠時，任何一次 render（懸停、暫停切換、版面變動）都喚醒重畫一次
+        const wakeRef = useRef(null);
+        useEffect(() => { if (wakeRef.current) wakeRef.current(); });
 
         // Esc 關閉
         useEffect(() => {
@@ -6492,7 +6499,7 @@ Build the wall first. Attack second.`)}
         useEffect(() => {
             if (!enough || reduced) return;
             const n = series.length;
-            let raf = 0, last = 0, hold = 0, dead = false, fired = 0, done = false;
+            let raf = 0, last = 0, hold = 0, dead = false, fired = 0, done = false, sleeping = false;
             const timers = timersRef.current;
 
             progRef.current = 0;
@@ -6510,7 +6517,7 @@ Build the wall first. Attack second.`)}
             setCombo({ k: 0, out: false });
             comboRef.current = 0;
 
-            const addTimer = (fn, ms) => { timers.push(window.setTimeout(fn, ms)); };   // 震動復原等 timeout 一律登記
+            const addTimer = (fn, ms) => { timers.push(window.setTimeout(fn, ms)); };   // 震動復原等 timeout 一律登記（皆為 setState → render 會喚醒畫布）
 
             const strike = (spec, now) => {
                 const cv = fxRef.current;
@@ -7136,8 +7143,30 @@ Build the wall first. Attack second.`)}
                     headRef.current = { x: head.x + (a.left - b.left), y: head.y + (a.top - b.top), ok: true };
                 }
                 drawFx(t, dt);
+                // 省電：播完或暫停、且所有特效都已結束 → 畫面不會再變，停止逐格重畫
+                if ((done || pausedRef.current) && replayQuiet(t)) { sleeping = true; return; }
                 raf = requestAnimationFrame(tick);
             };
+
+            /* 畫面靜止判定：粒子／煙火／光環／閃電全清空，所有「到何時」的計時都過了，
+               雨景濃度已停在目標值（雨仍在下時雨絲會持續產生 → 不會休眠，維持原樣）。 */
+            const replayQuiet = (now) => partsRef.current.length === 0
+                && rocketsRef.current.length === 0 && pendingRocketsRef.current.length === 0
+                && ringsRef.current.length === 0 && boltsRef.current.length === 0
+                && pendingBoltsRef.current.length === 0 && !farBoltRef.current
+                && !(goldLineRef.current && goldLineRef.current.until > now)
+                && flashUntilRef.current <= now && dimUntilRef.current <= now
+                && paperUntilRef.current <= now && lowFlashUntilRef.current <= now
+                && athGlowUntilRef.current <= now && finalGlowUntilRef.current <= now
+                && rainAlphaRef.current === (rainRef.current ? 1 : 0);
+            const wake = () => {
+                if (dead || !sleeping) return;
+                sleeping = false;
+                last = 0;
+                raf = requestAnimationFrame(tick);
+            };
+            wakeRef.current = wake;
+            window.addEventListener('resize', wake);
 
             /* 先畫一幀把折線頭的座標算出來，再觸發第一筆的事件；
                否則 headRef 還是 ok:false，第 0 筆的錨點相依特效會被吞掉。 */
@@ -7174,6 +7203,8 @@ Build the wall first. Attack second.`)}
                 athGlowUntilRef.current = 0;
                 finalGlowUntilRef.current = 0;
                 setShakeLv(0);   // 播到一半關掉時，不讓震動狀態殘留到下次開啟
+                window.removeEventListener('resize', wake);
+                if (wakeRef.current === wake) wakeRef.current = null;
                 if (flashElRef.current) flashElRef.current.style.opacity = '0';
                 if (dimElRef.current) dimElRef.current.style.opacity = '0';
             };
@@ -7708,7 +7739,7 @@ Build the wall first. Attack second.`)}
 
         // ★ 切 Tab 卸載時銷毀 Chart 實例 + 取消彗星動畫 rAF
         useEffect(() => () => {
-            if (lineChartInstance.current) { try { cancelAnimationFrame(lineChartInstance.current.animFrame); lineChartInstance.current.destroy(); } catch(e){} lineChartInstance.current = null; }
+            if (lineChartInstance.current) { try { cancelAnimationFrame(lineChartInstance.current.animFrame); clearTimeout(lineChartInstance.current.idleTimer); lineChartInstance.current.destroy(); } catch(e){} lineChartInstance.current = null; }
             if (donutChartInstance.current) { try { donutChartInstance.current.destroy(); } catch(e){} donutChartInstance.current = null; }
         }, []);
 
@@ -7864,7 +7895,7 @@ Build the wall first. Attack second.`)}
                 const totalAssets = Number(latestRecord.總資產) || 0;
 
                 if (lineChartInstance.current) {
-                    cancelAnimationFrame(lineChartInstance.current.animFrame);
+                    cancelAnimationFrame(lineChartInstance.current.animFrame); clearTimeout(lineChartInstance.current.idleTimer);
                     lineChartInstance.current.destroy();
                 }
 
@@ -7911,6 +7942,7 @@ Build the wall first. Attack second.`)}
                         { key: 'ma365', label: '年線 Y365', color: isDarkForMa => isDarkForMa ? '#94a3b8' : '#475569', dash: [2, 3] }
                       ];
 
+                const REDUCED_MOTION_CHART = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
                 const movingDotPlugin = {
                     id: 'movingComet',
                     afterDraw(chart) {
@@ -7974,9 +8006,14 @@ Build the wall first. Attack second.`)}
                         ctx.beginPath(); ctx.arc(pos.x, pos.y, 2.5, 0, Math.PI * 2); ctx.fill();
                         ctx.restore();
 
-                        if (chart.canvas && chart.canvas.isConnected) {
+                        if (chart.canvas && chart.canvas.isConnected && !REDUCED_MOTION_CHART) {
                             cancelAnimationFrame(chart.animFrame);
-                            chart.animFrame = requestAnimationFrame(() => chart.draw());
+                            clearTimeout(chart.idleTimer);
+                            // 省電：曲線捲出畫面外時改成每 500ms 看一次，回到畫面內再恢復逐格動畫
+                            const r = chart.canvas.getBoundingClientRect();
+                            const onScreen = r.bottom > 0 && r.top < window.innerHeight && r.width > 0;
+                            if (onScreen) chart.animFrame = requestAnimationFrame(() => chart.draw());
+                            else chart.idleTimer = setTimeout(() => { if (chart.canvas && chart.canvas.isConnected) chart.draw(); }, 500);
                         }
                     }
                 };
