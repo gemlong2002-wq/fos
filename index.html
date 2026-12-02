@@ -432,7 +432,7 @@
     const { useState, useEffect, useRef, useMemo, Fragment } = React;
 
     // 網頁版本時間：每次改版務必手動更新（不是頁面載入時間，是程式碼最後修改時間）
-    const APP_VERSION = '2026/12/01 15:21';
+    const APP_VERSION = '2026/12/02 10:29';
 
     /* ===================================================================
        共用工具
@@ -6428,6 +6428,11 @@ Build the wall first. Attack second.`)}
         const finalGlowUntilRef = useRef(0);  // 結尾整條曲線發光到何時
 
         useEffect(() => { pausedRef.current = paused; }, [paused]);
+        // 回放開著時整頁被不透明底蓋住：讓底下曲線的彗星降頻（看不到，不影響畫面）
+        useEffect(() => {
+            window.__fosReplayOpen = (window.__fosReplayOpen || 0) + 1;
+            return () => { window.__fosReplayOpen = Math.max(0, (window.__fosReplayOpen || 1) - 1); };
+        }, []);
         // 省電：回放迴圈休眠時，任何一次 render（懸停、暫停切換、版面變動）都喚醒重畫一次
         const wakeRef = useRef(null);
         useEffect(() => { if (wakeRef.current) wakeRef.current(); });
@@ -7739,7 +7744,7 @@ Build the wall first. Attack second.`)}
 
         // ★ 切 Tab 卸載時銷毀 Chart 實例 + 取消彗星動畫 rAF
         useEffect(() => () => {
-            if (lineChartInstance.current) { try { cancelAnimationFrame(lineChartInstance.current.animFrame); clearTimeout(lineChartInstance.current.idleTimer); lineChartInstance.current.destroy(); } catch(e){} lineChartInstance.current = null; }
+            if (lineChartInstance.current) { try { cancelAnimationFrame(lineChartInstance.current.animFrame); clearTimeout(lineChartInstance.current.idleTimer); if (lineChartInstance.current.cometEl) lineChartInstance.current.cometEl.remove(); lineChartInstance.current.destroy(); } catch(e){} lineChartInstance.current = null; }
             if (donutChartInstance.current) { try { donutChartInstance.current.destroy(); } catch(e){} donutChartInstance.current = null; }
         }, []);
 
@@ -7896,6 +7901,7 @@ Build the wall first. Attack second.`)}
 
                 if (lineChartInstance.current) {
                     cancelAnimationFrame(lineChartInstance.current.animFrame); clearTimeout(lineChartInstance.current.idleTimer);
+                    if (lineChartInstance.current.cometEl) lineChartInstance.current.cometEl.remove();
                     lineChartInstance.current.destroy();
                 }
 
@@ -7943,10 +7949,8 @@ Build the wall first. Attack second.`)}
                       ];
 
                 const REDUCED_MOTION_CHART = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-                const movingDotPlugin = {
-                    id: 'movingComet',
-                    afterDraw(chart) {
-                        const ctx = chart.ctx;
+                // 彗星本體：畫在傳入的 ctx（疊加畫布或 Chart 本身），座標取 Chart 目前的點位
+                const drawComet = (chart, ctx) => {
                         const meta = chart.getDatasetMeta(0);
                         if (!meta || !meta.data || meta.data.length < 2) return;
 
@@ -8005,15 +8009,66 @@ Build the wall first. Attack second.`)}
                         ctx.fillStyle = isDark ? '#fdefb0' : '#0ea5e9';
                         ctx.beginPath(); ctx.arc(pos.x, pos.y, 2.5, 0, Math.PI * 2); ctx.fill();
                         ctx.restore();
-
+                };
+                /* 省電：彗星改畫在 Chart 畫布正上方的透明疊加畫布，每格只清空重畫彗星，
+                   不再每格整張 Chart（線、均線、座標軸）重畫。疊加畫布與 Chart 畫布同尺寸、同 DPR、
+                   同位置，彗星仍在所有 Chart 內容（含 tooltip）之上 → 畫面不變。
+                   無法對齊（容器不是定位父層）時退回原本畫在 Chart 上、逐格整張重畫的做法。 */
+                const cometOverlay = (chart) => {
+                    const cv = chart.canvas;
+                    if (!cv || !cv.parentNode || cv.offsetParent !== cv.parentNode) return null;
+                    let ov = chart.cometEl;
+                    if (!ov || !ov.isConnected) {
+                        ov = document.createElement('canvas');
+                        ov.setAttribute('aria-hidden', 'true');
+                        ov.style.position = 'absolute';
+                        ov.style.pointerEvents = 'none';
+                        cv.parentNode.appendChild(ov);
+                        chart.cometEl = ov;
+                    }
+                    if (ov.width !== cv.width) ov.width = cv.width;
+                    if (ov.height !== cv.height) ov.height = cv.height;
+                    const l = cv.offsetLeft + 'px', tp = cv.offsetTop + 'px';
+                    if (ov.style.left !== l) ov.style.left = l;
+                    if (ov.style.top !== tp) ov.style.top = tp;
+                    if (ov.style.width !== cv.style.width) ov.style.width = cv.style.width;
+                    if (ov.style.height !== cv.style.height) ov.style.height = cv.style.height;
+                    return ov;
+                };
+                const cometFrame = (chart) => {
+                    chart.cometLoop = false;
+                    if (!chart.canvas || !chart.canvas.isConnected) { if (chart.cometEl) chart.cometEl.remove(); return; }
+                    const ov = cometOverlay(chart);
+                    if (!ov) return;
+                    const r = chart.canvas.getBoundingClientRect();
+                    // 曲線在視窗外、或全螢幕資產回放蓋住整頁時：看不到 → 每 500ms 看一次即可
+                    const visible = r.bottom > 0 && r.top < window.innerHeight && r.width > 0 && !window.__fosReplayOpen;
+                    if (visible || REDUCED_MOTION_CHART) {
+                        const octx = ov.getContext('2d');
+                        const dpr = chart.currentDevicePixelRatio || 1;
+                        octx.setTransform(1, 0, 0, 1, 0, 0);
+                        octx.clearRect(0, 0, ov.width, ov.height);
+                        octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+                        drawComet(chart, octx);
+                    }
+                    if (REDUCED_MOTION_CHART) return;
+                    chart.cometLoop = true;
+                    if (visible) chart.animFrame = requestAnimationFrame(() => cometFrame(chart));
+                    else chart.idleTimer = setTimeout(() => cometFrame(chart), 500);
+                };
+                const movingDotPlugin = {
+                    id: 'movingComet',
+                    afterDraw(chart) {
+                        if (cometOverlay(chart)) {
+                            // 疊加模式：Chart 自己重畫時順手更新一次（尺寸可能變了）；迴圈沒在跑就啟動
+                            if (!chart.cometLoop) cometFrame(chart);
+                            return;
+                        }
+                        // 退回：原本做法
+                        drawComet(chart, chart.ctx);
                         if (chart.canvas && chart.canvas.isConnected && !REDUCED_MOTION_CHART) {
                             cancelAnimationFrame(chart.animFrame);
-                            clearTimeout(chart.idleTimer);
-                            // 省電：曲線捲出畫面外時改成每 500ms 看一次，回到畫面內再恢復逐格動畫
-                            const r = chart.canvas.getBoundingClientRect();
-                            const onScreen = r.bottom > 0 && r.top < window.innerHeight && r.width > 0;
-                            if (onScreen) chart.animFrame = requestAnimationFrame(() => chart.draw());
-                            else chart.idleTimer = setTimeout(() => { if (chart.canvas && chart.canvas.isConnected) chart.draw(); }, 500);
+                            chart.animFrame = requestAnimationFrame(() => chart.draw());
                         }
                     }
                 };
