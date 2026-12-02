@@ -289,6 +289,30 @@ async function runInjectScenario(aBehavior, bBehavior, initialDone) {
   chk('新增預設：2026-12 登記 → 2027-01', inst.def(new Date(2026, 11, 2)), '2027-01');
   chk('舊項目預填：本月 2026-12、已繳 5 → 2026-08', inst.from(5, new Date(2026, 11, 2)), '2026-08');
   console.log('');
+  console.log('【項目10】一次性 分期卡全部 +1 期 planInstallmentPlusOne（假資料，手推）');
+  const po = eval(slice('    /* 信用卡分期「首期繳款月」', '    function DebtTerminal(') + '; ({ plan: planInstallmentPlusOne, note: noteWithStartTag })');
+  /* 今天 2026-12-10；選項 closed='已結清'、creditCard='信用卡'
+     A 信用卡 總12 已繳3（無標記）→ 3+1 = 4，首期 = 2026-12 往回 3 個月 = 2026-09，不結清
+     B 信用卡 總6 已繳5 → 6 ≥ 6 → 標記已結清，首期 2026-07
+     C 信用卡 總6 [START:2026-07]（推算 6，已封頂）→ min(6, 7) = 6 → 結清
+     D 信用卡 無總期數 → 不在清單；E 已結清 → 不在清單；F 貸款 → 不在清單 */
+  const today = new Date(2026, 11, 10);
+  const recs = [
+    { name: 'A', category: '信用卡', installmentTotal: 12, installmentPaid: 3, note: '' },
+    { name: 'B', category: '信用卡', installmentTotal: 6, installmentPaid: 5, note: 'x [FREQ:YEARLY]' },
+    { name: 'C', category: '信用卡', installmentTotal: 6, installmentPaid: 1, note: '[START:2026-07]' },
+    { name: 'D', category: '信用卡', installmentTotal: null, installmentPaid: null, note: '' },
+    { name: 'E', category: '信用卡', installmentTotal: 12, installmentPaid: 2, note: '', status: '已結清' },
+    { name: 'F', category: '貸款', installmentTotal: 12, installmentPaid: 2, note: '' }];
+  const pl = po.plan(recs, today, { closed: '已結清', creditCard: '信用卡' });
+  chk('對象只有 A／B／C', pl.map(x => x.r.name).join(','), 'A,B,C');
+  chk('A：3 → 4、不結清、首期 2026-09', [pl[0].cur, pl[0].next, pl[0].close, pl[0].start].join('/'), '3/4/false/2026-09');
+  chk('B：5 → 6、結清、首期 2026-07', [pl[1].cur, pl[1].next, pl[1].close, pl[1].start].join('/'), '5/6/true/2026-07');
+  chk('C：已封頂 6 → 6、結清', [pl[2].cur, pl[2].next, pl[2].close].join('/'), '6/6/true');
+  chk('START 插在 FREQ 之前（FREQ 仍在最尾端）', po.note('x [FREQ:YEARLY]', '2026-07'), 'x [START:2026-07] [FREQ:YEARLY]');
+  chk('舊 START 被取代', po.note('y [START:2025-01] [END:2027-01]', '2026-09'), 'y [START:2026-09] [END:2027-01]');
+  chk('空 note → 只有標記', po.note('', '2026-09'), '[START:2026-09]');
+  console.log('');
   console.log(fail === 0 ? '>>> 全部通過' : '>>> ' + fail + ' 組失敗');
   process.exit(fail === 0 ? 0 : 1);
 })();
