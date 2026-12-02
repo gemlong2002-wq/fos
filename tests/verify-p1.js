@@ -43,7 +43,7 @@ const deps = 'const DEATH_LINE_RATIO = ' + /const DEATH_LINE_RATIO = ([\d.\s\/+*
 
 const M = eval(deps + `; ({
   calcP1Rebalance, calcRescueBudget, pickBalanceTarget, isBalanceAnchored,
-  splitByMarketValue, amountToLots, priceAgeDays, calcDeleverageRepayment,
+  amountToLots, priceAgeDays, calcDeleverageRepayment,
   K: { TRIGGER_MR: P1_FUEL_ROD_TRIGGER_MR, UPPER: P1_TRIGGER_UPPER_RATIO,
        RELEND: P1_RELEND_TARGET_MR, FORTRESS: P1_FORTRESS_TARGET_MR,
        MICRO: P1_MICRO_PROFIT_FLOOR, TAX: ETF_SELL_TAX_RATE, LOT: SHARES_PER_LOT,
@@ -70,10 +70,10 @@ chk('死線 = 1 − 260/280', K.DEATH, 1 - 260 / 280);
 chk('拉回目標沿用既有 2.8', K.DELEV, 2.8);
 
 console.log('');
-console.log('【驗證 A】Part 2｜假資料 C=10,000,000 L=3,000,000 β=1.2 P1=1,000,000（675L 60萬／631L 40萬）');
+console.log('【驗證 A】Part 2｜假資料 C=10,000,000 L=3,000,000 β=1.2 P1=1,000,000（P1 總市值）');
 let r = M.calcRescueBudget({
   C: 10000000, L: 3000000, P1: 1000000, beta: 1.2, ruleLineRatio: RULE,
-  p1Val675: 600000, p1Val631: 400000, price675: 20, price631: 30
+  price675: 20, price631: 30
 });
 chk('status', r.status, 'ok');
 near('觸發跌幅 d', r.d * 100, 18.3333, 0.05);
@@ -87,11 +87,6 @@ chk('P1 夠還款', r.canRepay, true);
 chk('死線檢核通過', r.deathOk, true);
 near('00675L 觸價 = 20 × (1−2d)', r.trigger675, 20 * (1 - 2 * r.d), 0.001);
 near('00631L 觸價 = 30 × (1−2d)', r.trigger631, 30 * (1 - 2 * r.d), 0.001);
-near('675L 分配 = 需償還 × 60/100（依假輸入市值比）', r.sell675, r.repayNeed * 6 / 10, 1);
-near('631L 分配 = 需償還 × 40/100（依假輸入市值比）', r.sell631, r.repayNeed * 4 / 10, 1);
-chk('675L 張數（無條件進位）', r.lots675, Math.ceil(r.sell675 / (r.trigger675 * 1000)));
-chk('631L 張數（無條件進位）', r.lots631, Math.ceil(r.sell631 / (r.trigger631 * 1000)));
-chk('兩檔分配金額相加 = 需償還', Math.round(r.sell675 + r.sell631), Math.round(r.repayNeed));
 
 console.log('');
 console.log('【驗證 B】Part 1｜假資料 C=15,000,000 L=3,000,000（MR 500%）P1=1,500,000（50% L）');
@@ -130,18 +125,6 @@ chk('借款上限用 新C÷3.8−L（非全買擔保品那條）',
   Math.round(b.borrowCap), Math.round(Math.max(0, b.newC / 3.8 - 3000000)));
 chk('P1 補額 ＋ 餘額 = 借款上限', Math.round(b.p1TopUp + b.growthRemainder), Math.round(b.borrowCap));
 chk('無現價時 P1 賣完剛好停在 L/3', Math.round(b.p1AfterSell), 1000000);
-// [P4] 回歸：整張捨去後 P1 停在 L/3 之上，補 P1 必須以實際剩餘為基準
-let b4 = M.calcP1Rebalance({
-  C: 15000000, L: 3000000, P1: 1500000, c0050: 7000000, c00733: 8000000,
-  p1Val675: 900000, p1Val631: 600000, price675: 20, price631: 30,
-  sellCostRate: costRate, microFloor: K.MICRO
-});
-near('整張捨去後實際賣出', b4.actualSell, 480000, 0.5);
-near('賣完後剩餘 P1', b4.p1AfterSell, 1020000, 0.5);
-near('補 P1 = 新目標 − 實際剩餘（非新舊目標之差）', b4.p1TopUp, 337792.63, 0.5);
-chk('   └ 不等於舊式的 B/3（會高估）', Math.round(b4.p1TopUp) === Math.round(b4.borrowCap / 3), false);
-chk('補 P1 ＋ 餘額 仍 = 借款上限', Math.round(b4.p1TopUp + b4.growthRemainder), Math.round(b4.borrowCap));
-chk('補 P1 不超過借款上限（夾限真的有用）', b4.p1TopUp <= b4.borrowCap, true);
 /* 夾限何時真的生效：P1 低於目標時（state='none'，Part 1 不顯示但函式可被這樣呼叫），
    補 P1 的缺口 (L+B)/3 − P1 會大於可借額度 B → 全部拿去補，餘額 0 */
 let b5 = M.calcP1Rebalance({ C: 15000000, L: 3000000, P1: 0, sellCostRate: 0, microFloor: K.MICRO });
@@ -193,30 +176,16 @@ console.log('');
 console.log('【驗證 E】現價未填 → 張數需輸入現價，金額照常');
 let e1 = M.calcP1Rebalance({
   C: 15000000, L: 3000000, P1: 1500000, c0050: 7000000, c00733: 8000000,
-  p1Val675: 900000, p1Val631: 600000, price675: '', price631: '',
+  price675: '', price631: '',
   sellCostRate: costRate, microFloor: K.MICRO
 });
-chk('兩檔市值有填、現價空 → lotsKnown false', e1.lotsKnown, false);
-chk('現價空 → lots675 為 null', e1.lots675, null);
-chk('現價空 → lots631 為 null', e1.lots631, null);
-chk('lotsKnown = false', e1.lotsKnown, false);
 near('金額照常（退回理論可賣額）', e1.actualSell, 500000, 0.5);
 near('後續試算照常（新 C）', e1.newC, 15498787.5, 300);
 let e2 = M.calcP1Rebalance({
-  C: 15000000, L: 3000000, P1: 1500000, p1Val675: '', p1Val631: '',
+  C: 15000000, L: 3000000, P1: 1500000,
   price675: 20, price631: 30, sellCostRate: costRate, microFloor: K.MICRO
 });
-chk('兩檔市值未填 → 張數拿不到', e2.lotsKnown, false);
-chk('   └ 張數也拿不到', String(e2.lots675) + '/' + String(e2.lots631), 'null/null');
 near('   └ 金額仍照常', e2.actualSell, 500000, 0.5);
-let e3 = M.calcP1Rebalance({
-  C: 15000000, L: 3000000, P1: 1500000, p1Val675: 900000, p1Val631: 600000,
-  price675: 20, price631: 30, sellCostRate: costRate, microFloor: K.MICRO
-});
-chk('現價＋市值都有 → 換算整張', e3.lotsKnown, true);
-chk('   └ 675L 張數（捨去）', e3.lots675, 15);
-chk('   └ 631L 張數（捨去）', e3.lots631, 6);
-chk('   └ 實際可賣 ≤ 理論可賣（捨去後變小）', e3.actualSell <= e3.sellable, true);
 
 console.log('');
 console.log('【輔助函式】');
@@ -232,9 +201,6 @@ chk('張數：現價 0 → null', M.amountToLots(100000, 0, 'floor'), null);
 chk('張數：金額 0 → 0 張', M.amountToLots(0, 20, 'floor'), 0);
 chk('張數：19,999 / 20 元 → 捨去 0 張', M.amountToLots(19999, 20, 'floor'), 0);
 chk('張數：20,001 / 20 元 → 進位 2 張', M.amountToLots(20001, 20, 'ceil'), 2);
-chk('拆分：市值相加 0 → ok:false', M.splitByMarketValue(1000, 0, 0).ok, false);
-chk('拆分：金額 0 → ok:false', M.splitByMarketValue(0, 100, 100).ok, false);
-chk('拆分：負市值視為 0', M.splitByMarketValue(1000, -5, 100).v631, 1000);
 chk('現價日期：未填 → null', M.priceAgeDays('', Date.now()), null);
 chk('現價日期：亂填 → null', M.priceAgeDays('abc', Date.now()), null);
 /* 日期字串一律用「本機」日期組，不可用 toISOString（那是 UTC 日期）。
@@ -277,10 +243,9 @@ chk('   └ 不輸出還款金額', below.repayNeed, null);
 let deep = M.calcRescueBudget({ C: 30000000, L: 3000000, P1: 1000000, beta: 1.2, ruleLineRatio: RULE });
 chk('d > 50% → 屆時 P1 夾到 0（不為負）', deep.p1After, 0);
 {
-  const z = M.calcRescueBudget({ C: 30000000, L: 3000000, P1: 1000000, beta: 1.2, ruleLineRatio: RULE, price675: 20, p1Val675: 600000, p1Val631: 400000 });
+  const z = M.calcRescueBudget({ C: 30000000, L: 3000000, P1: 1000000, beta: 1.2, ruleLineRatio: RULE, price675: 20 });
   chk('   └ zeroed 旗標為 true', z.zeroed, true);
   chk('   └ 觸價不輸出 0.00 而是 null', z.trigger675, null);
-  chk('   └ 張數也不輸出（避免誤導成缺現價）', z.lots675, null);
   chk('跌幅 < 50% → zeroed 為 false',
     M.calcRescueBudget({ C: 10000000, L: 3000000, P1: 1000000, beta: 1.2, ruleLineRatio: RULE, price675: 20 }).zeroed, false);
 }

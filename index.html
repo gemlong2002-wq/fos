@@ -433,7 +433,7 @@
     const { useState, useEffect, useRef, useMemo, Fragment } = React;
 
     // 網頁版本時間：每次改版務必手動更新（不是頁面載入時間，是程式碼最後修改時間）
-    const APP_VERSION = '2026/12/02 15:37';
+    const APP_VERSION = '2026/12/02 16:00';
 
     /* ===================================================================
        共用工具
@@ -683,17 +683,6 @@
       return { ok: true, value: Math.round(sum * 1e10) / 1e10, expr: /\d[+-]/.test(t) };
     }
 
-    /* 依 00675L／00631L 目前市值比例拆分金額。兩檔市值都拿不到（相加 ≤ 0）→ ok:false，
-       呼叫端據此顯示「需輸入兩檔市值」。刻意不默默退回 50/50，那會給出看起來正常但錯的張數 */
-    function splitByMarketValue(amount, v675, v631) {
-      const total = parseFloat(amount) || 0;
-      const a = Math.max(0, parseFloat(v675) || 0);
-      const b = Math.max(0, parseFloat(v631) || 0);
-      const sum = a + b;
-      if (!(total > 0) || sum <= 0) return { ok: false, v675: 0, v631: 0 };
-      return { ok: true, v675: total * (a / sum), v631: total * (b / sum) };
-    }
-
     /* 金額 → 張數。mode='floor' 用於「最多能賣幾張」（賣超額 P1），
        mode='ceil' 用於「要湊到還款金額至少得賣幾張」（救火還本金）。
        現價未填（≤ 0）→ 回 null，呼叫端顯示「需輸入現價」而不是印出 0 張 */
@@ -729,16 +718,9 @@
       // 三態：沒超額 ／ 超額但太小不值得做 ／ 可執行。0 與微利是兩件事，不可混為一談
       const state = sellable <= 0 ? 'none' : (sellable < microFloor ? 'micro' : 'ok');
 
-      const split = splitByMarketValue(Math.max(0, sellable), input.p1Val675, input.p1Val631);
-      const lots675 = split.ok ? amountToLots(split.v675, input.price675, 'floor') : null;
-      const lots631 = split.ok ? amountToLots(split.v631, input.price631, 'floor') : null;
-      const lotsKnown = lots675 != null && lots631 != null;
-      /* 換算整張後的實際可賣金額。兩檔市值或現價缺任一 → 退回理論金額，
-         金額照常顯示、張數另外標示「需輸入現價／市值」（不讓缺資料把金額也吃掉） */
-      const actualSell = lotsKnown
-        ? lots675 * SHARES_PER_LOT * (parseFloat(input.price675) || 0)
-          + lots631 * SHARES_PER_LOT * (parseFloat(input.price631) || 0)
-        : Math.max(0, sellable);
+      /* P1 只輸入總市值（不分檔），賣出金額即理論可賣額；
+         各檔要賣多少由使用者依實際持有標的自行分配，不做整張捨去 */
+      const actualSell = Math.max(0, sellable);
 
       const sellCost = actualSell * sellCostRate;
       const newC = C + actualSell - sellCost;
@@ -768,7 +750,6 @@
 
       return {
         p1Target, sellable, state, microFloor,
-        alloc675: split.v675, alloc631: split.v631, lots675, lots631, lotsKnown,
         actualSell, sellCost, newC, newMR, borrowCap, mrAfterBorrow,
         p1AfterSell, p1TargetAfter, p1TopUp, growthRemainder,
         buyTarget, buyAmount, buyLots
@@ -787,8 +768,7 @@
       const blank = {
         status: 'unknown', d: null, cAfter: null, repayNeed: null, p1After: null,
         p1Remain: null, deathLine: null, deathOk: false, canRepay: false, zeroed: false,
-        trigger675: null, trigger631: null, splitOk: false, sell675: 0, sell631: 0,
-        lots675: null, lots631: null
+        trigger675: null, trigger631: null
       };
       if (!(C > 0) || !(L > 0) || !(beta > 0) || !(ruleLineRatio > 0)) return blank;
 
@@ -812,18 +792,12 @@
       // shrink 為 0（跌幅 ≥ 50%）時不輸出觸價：印 0.00 會被誤讀成真的可以掛 0 元
       const trigger675 = price675 > 0 && shrink > 0 ? price675 * shrink : null;
       const trigger631 = price631 > 0 && shrink > 0 ? price631 * shrink : null;
-      /* 依兩檔市值比例分配還款金額。屆時兩檔都乘同一個 shrink，比例不變，
-         所以直接用目前市值的比例即可。張數無條件進位，確保湊得到還款金額。 */
-      const split = splitByMarketValue(repayNeed, input.p1Val675, input.p1Val631);
-      const lots675 = split.ok ? amountToLots(split.v675, trigger675, 'ceil') : null;
-      const lots631 = split.ok ? amountToLots(split.v631, trigger631, 'ceil') : null;
 
       return {
         status: 'ok', d, cAfter, repayNeed, p1After, p1Remain, deathLine, deathOk, canRepay,
         // zeroed：跌幅超過 50%，正2 淨值近似歸零 → 觸價單沒有意義，畫面另外說明
         zeroed: shrink <= 0,
-        trigger675, trigger631, splitOk: split.ok, sell675: split.v675, sell631: split.v631,
-        lots675, lots631
+        trigger675, trigger631
       };
     }
 
@@ -921,8 +895,8 @@
       };
     }
 
-    /* §4.3.1 觸價單：賣出金額＝實際執行金額（min(所需, 可動用)），依兩檔市值比例拆分；
-       觸價＝現價 × P1 觸價倍數（已在線下時倍數 1，即現價）；張數無條件進位。
+    /* §4.3.1 觸價單：賣出金額＝實際執行金額（min(所需, 可動用)），只給 P1 總額（依實際持有標的自行分配）；
+       觸價＝現價 × P1 觸價倍數（已在線下時倍數 1，即現價），兩檔各自計算。
        mult ≤ 0（跌幅 ≥ 50%）→ 不輸出觸價，zeroed = true。 */
     function calcRescueOrders(input) {
       const amount = Math.max(0, parseFloat(input && input.amount) || 0);
@@ -932,13 +906,7 @@
       const p631 = parseFloat(input && input.price631) || 0;
       const trigger675 = p675 > 0 && m > 0 ? p675 * m : null;
       const trigger631 = p631 > 0 && m > 0 ? p631 * m : null;
-      const split = splitByMarketValue(amount, input && input.p1Val675, input && input.p1Val631);
-      return {
-        amount, zeroed: !(m > 0), splitOk: split.ok,
-        sell675: split.v675, sell631: split.v631, trigger675, trigger631,
-        lots675: split.ok ? amountToLots(split.v675, trigger675, 'ceil') : null,
-        lots631: split.ok ? amountToLots(split.v631, trigger631, 'ceil') : null
-      };
+      return { amount, zeroed: !(m > 0), trigger675, trigger631 };
     }
 
     /* v15.3 每日快照（後端 saveDailySnapshot，FOS GAS 第 117 版）。
@@ -1713,6 +1681,21 @@
     /* ===================================================================
        FOS 子元件 (Boss Terminal v12.2)  — isDarkMode / isEng 由 AppShell 注入
     =================================================================== */
+    /* P1 總市值（取代 00675L／00631L 兩格）。新 key fos_p1_total；
+       新 key 從未存在過（null）且舊兩格有值 → 相加後寫入新 key（只做一次；舊 key 保留不刪）。
+       新 key 存在（即使是空字串＝使用者清空）就以新 key 為準。 */
+    const loadP1Total = () => {
+      try {
+        const cur = localStorage.getItem('fos_p1_total');
+        if (cur !== null) return cur;
+        const a = localStorage.getItem('fos_p1_675'), b = localStorage.getItem('fos_p1_631');
+        if (!a && !b) return '';
+        const v = String(Math.round(((parseFloat(a) || 0) + (parseFloat(b) || 0)) * 1e10) / 1e10);
+        localStorage.setItem('fos_p1_total', v);
+        return v;
+      } catch (e) { return ''; }
+    };
+
     /* 算式輸入欄：打字中只存在自己的 local state（不寫 formData／localStorage、不觸發計算）；
        Enter 或 blur 時共用 commit：合法 → 寫回欄位並經 onCommit 走原本的寫入路徑；不合法 → 標紅、保留原文。
        外部改了 value（例如讀入存檔回填）→ local state 跟著同步。 */
@@ -1854,8 +1837,7 @@
         pledgeRate: safeGetStorage('fos_pledgeRate', '4'),
         c0050: safeGetStorage('fos_c0050', ''),
         c00733: safeGetStorage('fos_c00733', ''),
-        p1_00675L: safeGetStorage('fos_p1_675', ''),
-        p1_00631L: safeGetStorage('fos_p1_631', ''),
+        p1Total: loadP1Total(),
         p2Usdt: '0', btcAth: '73906.00', ethAth: '4956.62', emergencyWithdrawal: safeGetStorage('fos_emergencyWithdrawal', '')
       });
 
@@ -1985,8 +1967,8 @@
 
       /* P1 雙向計算卡的共用輸入（現價、價格更新日、兩檔正2 市值、微利門檻）。
          手續費折扣刻意不在這裡存一份，直接讀 IPO 篩選器既有的 ipoParams.feeDiscount。
-         兩檔正2 市值也不在這裡輸入：A INPUT 的 p1_00675L／p1_00631L 本來就是 P1 的
-         組成欄位（P1 = 兩者相加），再開一組會變成同一個數字要填兩次且會各走各的。 */
+         P1 市值也不在這裡輸入：A INPUT 的 p1Total（P1 總市值）就是 P1，
+         再開一格會變成同一個數字要填兩次且會各走各的。 */
       const [p1CalcInputs, setP1CalcInputs] = useState(() => ({
         price0050: safeGetStorage('fos_p1calc_price0050', ''),
         price00733: safeGetStorage('fos_p1calc_price00733', ''),
@@ -2281,13 +2263,11 @@
         const l = recNum(rec.lAmount), a = recNum(rec.c0050), b = recNum(rec.c00733), p1 = recNum(rec.p1Value);
         setFormData(p => {
           const next = { ...p, lAmount: l, c0050: a, c00733: b };
-          const curP1 = (parseFloat(p.p1_00675L) || 0) + (parseFloat(p.p1_00631L) || 0);
-          if (p1 !== '' && Math.abs(curP1 - (parseFloat(p1) || 0)) > 1e-6) { next.p1_00675L = p1; next.p1_00631L = ''; }
+          if (p1 !== '' && Math.abs((parseFloat(p.p1Total) || 0) - (parseFloat(p1) || 0)) > 1e-6) next.p1Total = p1;
           safeSetStorage('fos_lAmount', next.lAmount);
           safeSetStorage('fos_c0050', next.c0050);
           safeSetStorage('fos_c00733', next.c00733);
-          safeSetStorage('fos_p1_675', next.p1_00675L);
-          safeSetStorage('fos_p1_631', next.p1_00631L);
+          safeSetStorage('fos_p1_total', next.p1Total);
           return next;
         });
         onLAmountChange?.(l);
@@ -2297,9 +2277,9 @@
         // 空白欄位會被存檔補上（見 applyHistoryResponse），比較時視同存檔值
         const c = formDataRef.current;
         const f = { ...c, lAmount: c.lAmount || rec.lAmount, c0050: c.c0050 || rec.c0050, c00733: c.c00733 || rec.c00733,
-          p1_00675L: (!c.p1_00675L && !c.p1_00631L) ? rec.p1Value : c.p1_00675L };
+          p1Total: c.p1Total || rec.p1Value };
         return n(f.lAmount) !== n(rec.lAmount) || n(f.c0050) !== n(rec.c0050) || n(f.c00733) !== n(rec.c00733)
-          || Math.abs(n(f.p1_00675L) + n(f.p1_00631L) - n(rec.p1Value)) > 1e-6;
+          || Math.abs(n(f.p1Total) - n(rec.p1Value)) > 1e-6;
       };
       const applyLatestRecord = () => {
         const rec = (formStale && formStale.record) || history[0];
@@ -2327,7 +2307,7 @@
               if (!p.lAmount) next.lAmount = latest.lAmount;
               if (!p.c0050) next.c0050 = latest.c0050;
               if (!p.c00733) next.c00733 = latest.c00733;
-              if (!p.p1_00675L && !p.p1_00631L && latest.p1Value) next.p1_00675L = latest.p1Value;
+              if (!p.p1Total && latest.p1Value) next.p1Total = latest.p1Value;
               return next;
             });
             setFormStale(formDiffersFromRecord(latest) ? { dateId: latest.dateId, mr: latest.nominalMR, record: latest } : null);
@@ -2382,13 +2362,12 @@
       const handleInputChange = (e) => {
         const { name, value } = e.target;
         setFormData(p => ({ ...p, [name]: value }));
-        if (['lAmount', 'c0050', 'c00733', 'p1_00675L', 'p1_00631L'].includes(name)) safeSetStorage(FORM_EDITED_AT_KEY, String(Date.now()));
+        if (['lAmount', 'c0050', 'c00733', 'p1Total'].includes(name)) safeSetStorage(FORM_EDITED_AT_KEY, String(Date.now()));
         if (name === 'lAmount') { safeSetStorage('fos_lAmount', value); onLAmountChange?.(value); }
         if (name === 'pledgeRate') { safeSetStorage('fos_pledgeRate', value); onPledgeRateChange?.(value); }
         if (name === 'c0050') safeSetStorage('fos_c0050', value);
         if (name === 'c00733') safeSetStorage('fos_c00733', value);
-        if (name === 'p1_00675L') safeSetStorage('fos_p1_675', value);
-        if (name === 'p1_00631L') safeSetStorage('fos_p1_631', value);
+        if (name === 'p1Total') safeSetStorage('fos_p1_total', value);
         if (name === 'emergencyWithdrawal') safeSetStorage('fos_emergencyWithdrawal', value);
       };
 
@@ -2471,7 +2450,7 @@
       const c00733 = parseFloat(formData.c00733) || 0;
       const C = c0050 + c00733;
 
-      const P1 = (parseFloat(formData.p1_00675L) || 0) + (parseFloat(formData.p1_00631L) || 0);
+      const P1 = parseFloat(formData.p1Total) || 0;
 
       // v14.1 — 流動性防禦(P1可用緩衝)在頂層複製一份，供DEBT頁「防禦續航」血條讀取。
       // 公式逐字比照下方「流動性防禦」卡片內部的同名計算(P1 - 死線)，不重新發明公式，
@@ -2884,7 +2863,7 @@
       const p1PriceStale = p1PriceAge != null && p1PriceAge > PRICE_STALE_DAYS;
       const p1Anchored = isBalanceAnchored(c0050, c00733);
       // A INPUT 的兩檔正2 市值是否都沒填（P1 = 兩者相加，所以等同 P1 為 0）
-      const p1HoldingsMissing = (parseFloat(formData.p1_00675L) || 0) + (parseFloat(formData.p1_00631L) || 0) <= 0;
+      const p1HoldingsMissing = P1 <= 0;
 
       // Part 1 顯示條件：MR ≥ 350%、P1 ≥ 40% L、§4.9 未觸發。任一不成立 → 收合並列出原因
       const p1FuelUnmet = [];
@@ -2901,7 +2880,6 @@
       const p1Rebalance = calcP1Rebalance({
         C, L, P1, c0050, c00733,
         price0050: p1CalcInputs.price0050, price00733: p1CalcInputs.price00733,
-        p1Val675: formData.p1_00675L, p1Val631: formData.p1_00631L,
         price675: p1CalcInputs.price00675L, price631: p1CalcInputs.price00631L,
         sellCostRate: p1SellCostRate, microFloor: p1CalcInputs.microFloor
       });
@@ -2914,7 +2892,6 @@
       const p1Rescue = calcRescueBudget({
         C, L, P1, beta: portfolioBeta,
         ruleLineRatio: MR_RED_CEILING / 100,
-        p1Val675: formData.p1_00675L, p1Val631: formData.p1_00631L,
         price675: p1CalcInputs.price00675L, price631: p1CalcInputs.price00631L
       });
       /* v15.3 §4.3.1／§4.3.2 — 260% 應執行線與 160% 保證執行線，各自試算路徑甲／乙 */
@@ -2974,7 +2951,6 @@
       // 觸價單依 260% 應執行線、目前選擇路徑的實際執行金額
       const rescueOrders = rescue260.status === 'ok' ? calcRescueOrders({
         amount: (rescuePath === 'A' ? rescue260.a : rescue260.b).exec, mult: rescue260.mult,
-        p1Val675: formData.p1_00675L, p1Val631: formData.p1_00631L,
         price675: p1CalcInputs.price00675L, price631: p1CalcInputs.price00631L
       }) : null;
       // 整卡預警色：MR ≤ 280%（回復帶出場線）就進入預警，不必等跌破 260%
@@ -3071,12 +3047,10 @@
               {t(`1 張 = ${formatNumber(SHARES_PER_LOT)} 股｜賣出成本率 ${(p1SellCostRate * 100).toFixed(4)}%（證交稅 ${(ETF_SELL_TAX_RATE * 100).toFixed(1)}% ＋ 手續費 ${(IPO_BROKER_FEE_RATE * 100).toFixed(4)}% × 折扣 ${ipoParamNum('feeDiscount')}，折扣沿用 IPO 篩選器設定）`, `1 lot = ${formatNumber(SHARES_PER_LOT)} shares | sell cost ${(p1SellCostRate * 100).toFixed(4)}% (tax ${(ETF_SELL_TAX_RATE * 100).toFixed(1)}% + commission ${(IPO_BROKER_FEE_RATE * 100).toFixed(4)}% x discount ${ipoParamNum('feeDiscount')}, discount reused from the IPO screener)`)}
             </div>
             <div className="text-slate-400">
-              {t(`兩檔正2 市值讀自 A INPUT 的 00675L／00631L（P1 = 兩者相加，目前 ${formatNumber(P1)}）`, `The two 2x holdings come from A INPUT 00675L / 00631L (P1 = their sum, currently ${formatNumber(P1)})`)}
+              {t(`P1 讀自 A INPUT 的「P1 總市值」（目前 ${formatNumber(P1)}）`, `P1 comes from A INPUT "P1 total value" (currently ${formatNumber(P1)})`)}
             </div>
-            {/* 判定要看「兩檔市值有沒有填」，不能借用 splitOk ——
-                 splitOk 在金額 ≤ 0（P1 未超過目標的常態）時也會是 false */}
             {p1HoldingsMissing && (
-              <div className="text-slate-400">{t('A INPUT 兩檔市值皆為 0 → 張數無法分配（金額仍照常顯示）', 'Both A INPUT holdings are zero — lots cannot be allocated (amounts still shown)')}</div>
+              <div className="text-slate-400">{t('A INPUT 的 P1 總市值為 0', 'A INPUT P1 total value is zero')}</div>
             )}
           </div>
         </div>
@@ -3119,26 +3093,10 @@
                   <div className="mt-1">
                     <div className="text-2xl font-black font-mono text-emerald-600 dark:text-emerald-400">{formatNumber(Math.round(p1Rebalance.sellable))}</div>
                     <div className="text-xs font-bold text-slate-400 mt-0.5">{t(`= P1 − L ÷ 3（目標 ${formatNumber(Math.round(p1Rebalance.p1Target))}）`, `= P1 - L / 3 (target ${formatNumber(Math.round(p1Rebalance.p1Target))})`)}</div>
-                    <div className="grid grid-cols-2 gap-3 mt-3">
-                      <div className="bg-white dark:bg-slate-800 p-3 rounded-xl border border-slate-200 dark:border-slate-700">
-                        <div className="text-xs font-bold text-slate-400">00675L</div>
-                        {/* Part 1 只在 P1 ≥ 40% L 時渲染，兩檔市值之和必 > 0（P1 由兩者相加），
-                             所以這裡 splitOk 恆為真，不需要再判一次 */}
-                        <div className="text-base font-black font-mono text-slate-700 dark:text-slate-200">{formatNumber(Math.round(p1Rebalance.alloc675))}</div>
-                        <div className="text-xs font-bold text-teal-600 dark:text-teal-400">{p1LotText(p1Rebalance.lots675)}</div>
-                      </div>
-                      <div className="bg-white dark:bg-slate-800 p-3 rounded-xl border border-slate-200 dark:border-slate-700">
-                        <div className="text-xs font-bold text-slate-400">00631L</div>
-                        <div className="text-base font-black font-mono text-slate-700 dark:text-slate-200">{formatNumber(Math.round(p1Rebalance.alloc631))}</div>
-                        <div className="text-xs font-bold text-teal-600 dark:text-teal-400">{p1LotText(p1Rebalance.lots631)}</div>
-                      </div>
-                    </div>
                     <div className="text-xs font-bold text-slate-400 mt-2">
-                      {p1Rebalance.lotsKnown
-                        ? t(`整張換算後實際可賣 ${formatNumber(Math.round(p1Rebalance.actualSell))}（無條件捨去到整張）`, `Actual sellable after rounding to whole lots: ${formatNumber(Math.round(p1Rebalance.actualSell))}`)
-                        : t(`張數資料不足，以下金額暫以理論可賣額 ${formatNumber(Math.round(p1Rebalance.actualSell))} 試算`, `Lot data incomplete — figures below use the theoretical amount ${formatNumber(Math.round(p1Rebalance.actualSell))}`)}
+                      {t('P1 賣出總金額如上，依實際持有標的自行分配', 'Sell the P1 total above — allocate across your actual holdings')}
                     </div>
-                    {/* 賣完後剩餘 P1 就是第 ⑥ 步「補 P1」的基準：整張捨去後它會停在 L/3 之上 */}
+                    {/* 賣完後剩餘 P1 就是第 ⑥ 步「補 P1」的基準 */}
                     <div className="text-xs font-bold text-slate-400">
                       {t(`賣完後剩餘 P1 ${formatNumber(Math.round(p1Rebalance.p1AfterSell))}（補 P1 以此為基準）`, `P1 left after selling: ${formatNumber(Math.round(p1Rebalance.p1AfterSell))} (the top-up is measured from here)`)}
                     </div>
@@ -3338,7 +3296,7 @@
           </div>
           {rescueOrders && (
             <div data-testid="rescue-orders" className="p-4 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 min-w-0">
-              <div className="text-xs font-black uppercase tracking-widest text-slate-400 mb-1">{t(`觸價與賣出張數（${MR_RED_CEILING}% 應執行線）`, `TRIGGER PRICES & LOTS (${MR_RED_CEILING}% LINE)`)}</div>
+              <div className="text-xs font-black uppercase tracking-widest text-slate-400 mb-1">{t(`觸價與賣出金額（${MR_RED_CEILING}% 應執行線）`, `TRIGGER PRICES & AMOUNT (${MR_RED_CEILING}% LINE)`)}</div>
               <div className="text-sm font-bold text-slate-600 dark:text-slate-300 mb-2">
                 {t('賣出 P1 合計', 'Total P1 to sell')} <span data-testid="rescue-orders-amount" className="font-mono text-rose-600 dark:text-rose-400">{formatNumber(Math.round(rescueOrders.amount))}</span>
                 <span data-testid="rescue-orders-use" className="text-slate-500 dark:text-slate-400">
@@ -3349,8 +3307,8 @@
               </div>
               <div className="grid grid-cols-2 gap-3">
                 {[
-                  { name: '00675L', trigger: rescueOrders.trigger675, amount: rescueOrders.sell675, lots: rescueOrders.lots675 },
-                  { name: '00631L', trigger: rescueOrders.trigger631, amount: rescueOrders.sell631, lots: rescueOrders.lots631 }
+                  { name: '00675L', trigger: rescueOrders.trigger675 },
+                  { name: '00631L', trigger: rescueOrders.trigger631 }
                 ].map(leg => (
                   <div key={`rescue-order-${leg.name}`} className="bg-slate-50 dark:bg-slate-900/50 p-3 rounded-lg border border-slate-200 dark:border-slate-700 min-w-0">
                     <div className="text-xs font-bold text-slate-400">{leg.name}</div>
@@ -3363,19 +3321,18 @@
                         <div className="text-base font-black font-mono text-slate-700 dark:text-slate-200">
                           {leg.trigger != null ? t(`觸價 ${leg.trigger.toFixed(2)}`, `trigger ${leg.trigger.toFixed(2)}`) : t('需輸入現價', 'price needed')}
                         </div>
-                        <div className="text-sm font-bold text-rose-600 dark:text-rose-400 mt-0.5">
-                          {rescueOrders.splitOk ? formatNumber(Math.round(leg.amount)) : '—'}
-                        </div>
-                        <div className="text-xs font-bold text-teal-600 dark:text-teal-400">
-                          {rescueOrders.splitOk ? p1LotText(leg.lots) : t('需填 A INPUT 市值', 'A INPUT holdings needed')}
-                        </div>
                       </React.Fragment>
                     )}
                   </div>
                 ))}
               </div>
+              <div className="mt-3 bg-slate-50 dark:bg-slate-900/50 p-3 rounded-lg border border-slate-200 dark:border-slate-700">
+                <div className="text-xs font-bold text-slate-400">{t('P1 賣出總金額', 'P1 TOTAL TO SELL')}</div>
+                <div className="text-lg font-black font-mono text-rose-600 dark:text-rose-400">{rescueOrders.zeroed ? '—' : formatNumber(Math.round(rescueOrders.amount))}</div>
+                <div className="text-xs font-bold text-slate-400">{t('依實際持有標的自行分配', 'Allocate across your actual holdings')}</div>
+              </div>
               <div className="text-xs font-bold text-slate-400 mt-2">
-                {t('金額＝實際執行額 min(所需, 可動用)｜觸價＝現價 × P1 觸價倍數｜正2 每日重設，實際值依下跌路徑而異｜張數無條件進位', 'Amount = executed amount min(need, usable) | trigger = price × P1 multiple | 2x funds reset daily, so real values vary | lots rounded up')}
+                {t('金額＝實際執行額 min(所需, 可動用)｜觸價＝現價 × P1 觸價倍數｜正2 每日重設，實際值依下跌路徑而異', 'Amount = executed amount min(need, usable) | trigger = price × P1 multiple | 2x funds reset daily, so real values vary')}
               </div>
             </div>
           )}
@@ -4219,18 +4176,11 @@
 
                       <div className="pt-2 border-t border-slate-200 dark:border-slate-700">
                         <label className="block text-sm font-black mb-3 text-violet-500 dark:text-violet-400 uppercase tracking-widest flex items-center gap-2"><span className="w-2 h-2 rounded-full bg-violet-500"></span> P1 TACTICAL POOL</label>
-                        <div className="grid grid-cols-2 gap-4">
+                        <div>
                           <div>
-                            <label className="block text-sm font-bold mb-1 text-slate-500 uppercase tracking-wider">00675L</label>
-                            <ExprNumberInput name="p1_00675L" value={formData.p1_00675L} onCommit={handleInputChange} onEnter={handleEnterJump(aInputRefs, 3)} inputRef={el => aInputRefs.current[3] = el} className="w-full tech-input font-mono text-lg py-2 focus:border-violet-400 focus:shadow-[0_0_0_4px_rgba(139,92,246,0.15)] dark:focus:shadow-[0_0_0_4px_rgba(139,92,246,0.25)]" placeholder="0" />
+                            <label className="block text-sm font-bold mb-1 text-slate-500 uppercase tracking-wider">{t('P1 總市值（正二合計）', 'P1 TOTAL VALUE (2x COMBINED)')}</label>
+                            <ExprNumberInput name="p1Total" value={formData.p1Total} onCommit={handleInputChange} onEnter={handleEnterJump(aInputRefs, 3)} inputRef={el => aInputRefs.current[3] = el} className="w-full tech-input font-mono text-lg py-2 focus:border-violet-400 focus:shadow-[0_0_0_4px_rgba(139,92,246,0.15)] dark:focus:shadow-[0_0_0_4px_rgba(139,92,246,0.25)]" placeholder="0" />
                           </div>
-                          <div>
-                            <label className="block text-sm font-bold mb-1 text-slate-500 uppercase tracking-wider">00631L</label>
-                            <ExprNumberInput name="p1_00631L" value={formData.p1_00631L} onCommit={handleInputChange} onEnter={handleEnterJump(aInputRefs, 4)} inputRef={el => aInputRefs.current[4] = el} className="w-full tech-input font-mono text-lg py-2 focus:border-violet-400 focus:shadow-[0_0_0_4px_rgba(139,92,246,0.15)] dark:focus:shadow-[0_0_0_4px_rgba(139,92,246,0.25)]" placeholder="0" />
-                          </div>
-                        </div>
-                        <div className="text-right mt-2 text-sm font-bold text-slate-500 dark:text-slate-400 tracking-wider">
-                          AGGREGATED TOTAL: <span className="text-violet-600 dark:text-violet-400 font-mono text-sm ml-1">{formatNumber(P1)}</span>
                         </div>
                       </div>
 

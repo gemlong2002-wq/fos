@@ -245,11 +245,11 @@ async function runInjectScenario(aBehavior, bBehavior, initialDone) {
   chk('同一毫秒 → 保守保留 local', formSrc.decide(recTs, String(recTs)), 'local');
   chk('存檔成功清除本機時間', /if \(res\.success\) \{ safeRemoveStorage\(FORM_EDITED_AT_KEY\); setFormStale\(null\); fetchHistory\(\);/.test(H), true);
   chk('INJECT A 成功也清除', /if \(needA && aOk\) \{ safeRemoveStorage\(FORM_EDITED_AT_KEY\); setFormStale\(null\); fetchHistory\(\); \}/.test(H), true);
-  chk('只記錄 A 帳戶五個輸入欄', H.includes("if (['lAmount', 'c0050', 'c00733', 'p1_00675L', 'p1_00631L'].includes(name)) safeSetStorage(FORM_EDITED_AT_KEY, String(Date.now()));"), true);
+  chk('只記錄 A 帳戶四個輸入欄', H.includes("if (['lAmount', 'c0050', 'c00733', 'p1Total'].includes(name)) safeSetStorage(FORM_EDITED_AT_KEY, String(Date.now()));"), true);
 
   console.log('');
   console.log('【項目8】P1 兩格算式輸入 parseSimpleExpr（安全解析，不用 eval）');
-  const exprSrc = eval(slice('    function parseSimpleExpr', '    /* 依 00675L') + '; parseSimpleExpr');
+  const exprSrc = eval(slice('    function parseSimpleExpr', '    /* 金額 → 張數。') + '; parseSimpleExpr');
   const ev = (x) => { const r = exprSrc(x); return r.ok ? r.value : '不合法'; };
   /* 手推：100 + 20 = 120；1,000 + 2,000 → 1000 + 2000 = 3000；50 − 10 = 40；
      "abc" 含字母 → 不合法；"1+" 結尾是運算子 → 不合法；"2*3" 含 * → 不合法；"  300 " 去空白 → 300 */
@@ -261,8 +261,8 @@ async function runInjectScenario(aBehavior, bBehavior, initialDone) {
   chk('"2*3" → 不合法', ev('2*3'), '不合法');
   chk('"  300 " → 300', ev('  300 '), 300);
   chk('空字串 → 清空（合法、值為空）', JSON.stringify(exprSrc('')), JSON.stringify({ ok: true, value: '', expr: false }));
-  chk('不用 eval／Function', /eval\(|new Function|Function\(/.test(slice('    function parseSimpleExpr', '    /* 依 00675L')), false);
-  chk('只套用 P1 兩格', (H.match(/<ExprNumberInput /g) || []).length, 2);
+  chk('不用 eval／Function', /eval\(|new Function|Function\(/.test(slice('    function parseSimpleExpr', '    /* 金額 → 張數。')), false);
+  chk('只套用 P1 總市值一格', (H.match(/<ExprNumberInput /g) || []).length, 1);
   chk('打字中不寫 formData（onChange 只改 local state）', H.includes("onChange={(e) => { setText(e.target.value); if (bad) setBad(false); }}"), true);
   chk('Enter 先 commit 合法才跳格', H.includes('if (commit() && onEnter) onEnter(e);'), true);
   console.log('');

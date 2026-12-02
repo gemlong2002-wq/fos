@@ -16,7 +16,7 @@ const chk = (n, a, e) => {
 const grab = (from, to) => { const i = H.indexOf(from); if (i < 0) throw new Error('找不到 ' + from); return H.slice(i, H.indexOf(to, i + from.length)); };
 
 const M = eval(grab('    const P1_TARGET_RATIO', '    /* ===')
-  + grab('    function splitByMarketValue', '    // 價格更新日')
+  + grab('    /* 金額 → 張數。', '    // 價格更新日')
   + grab('    function decideEngineSplit', '    function allocateExternalFunds')
   + grab('    function allocateExternalFunds(amount, ctx) {', '\n    /* ===')
   + '; ({ decide: decideEngineSplit, alloc: allocateExternalFunds, GS: GROWTH_STOCK_RATIO, GC: GROWTH_CRYPTO_RATIO })');
