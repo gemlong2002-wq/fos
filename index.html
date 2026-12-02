@@ -10,7 +10,8 @@
   <!-- ===== 統一 CDN（單一份，避免重複載入）===== -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js" crossorigin></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js" crossorigin></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.6/babel.min.js"></script>
+  <!-- Babel：type=text/plain 不會被瀏覽器下載；由頁尾「JSX 編譯快取」載入器在需要編譯時才載 -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.6/babel.min.js" type="text/plain" id="fos-babel-src"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
   <script src="https://cdn.tailwindcss.com"></script>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;800&family=JetBrains+Mono:wght@400;700;800&display=swap" rel="stylesheet">
@@ -432,7 +433,7 @@
     const { useState, useEffect, useRef, useMemo, Fragment } = React;
 
     // 網頁版本時間：每次改版務必手動更新（不是頁面載入時間，是程式碼最後修改時間）
-    const APP_VERSION = '2026/12/02 10:29';
+    const APP_VERSION = '2026/12/02 10:40';
 
     /* ===================================================================
        共用工具
@@ -10541,6 +10542,61 @@ Build the wall first. Attack second.`)}
 
     const root = ReactDOM.createRoot(document.getElementById('root'));
     root.render(<AppShell />);
+  </script>
+  <script>
+    /* JSX 編譯快取（省電／開頁加速，畫面與行為不變）：
+       原本每次開頁都要下載 Babel 並把上面整段 JSX 現場編譯。改為：
+       · 以原始碼雜湊當鍵查 Cache Storage；命中 → 直接執行已編譯的程式，不載 Babel
+       · 未命中（改版後第一次開頁）→ 載入同版本 Babel，用與原本 data-presets="react" 相同的設定編譯、執行並存快取
+       · 任何一步失敗都退回「載 Babel 現場編譯」，與原本相同 */
+    (function () {
+      var el = document.querySelector('script[type="text/babel"]');
+      if (!el) return;
+      var src = el.textContent;
+      var h = 2166136261;
+      for (var i = 0; i < src.length; i++) { h ^= src.charCodeAt(i); h = Math.imul(h, 16777619); }
+      var key = './__fos_jsx__/' + (h >>> 0).toString(16) + '-' + src.length;
+      var CACHE = 'fos-jsx-v1';
+      var ran = false;
+      var exec = function (code) {
+        if (ran) return;
+        ran = true;
+        var s = document.createElement('script');
+        s.text = code;
+        document.head.appendChild(s);
+      };
+      var compile = function () {
+        var b = document.createElement('script');
+        b.src = document.getElementById('fos-babel-src').getAttribute('src');
+        b.onload = function () {
+          Babel.disableScriptTags();   // 不讓 Babel 自己再跑一次 text/babel
+          var code = Babel.transform(src, {
+            filename: 'Inline Babel script',
+            presets: ['react'],
+            plugins: ['transform-class-properties', 'transform-object-rest-spread', 'transform-flow-strip-types'],
+            targets: { browsers: undefined }
+          }).code;
+          exec(code);
+          try {
+            if (window.caches) caches.open(CACHE).then(function (c) {
+              return c.keys().then(function (ks) {
+                return Promise.all(ks.map(function (r) { return c.delete(r); }));   // 只留最新一版
+              }).then(function () {
+                return c.put(key, new Response(code, { headers: { 'Content-Type': 'text/javascript' } }));
+              });
+            }).catch(function () {});
+          } catch (e) {}
+        };
+        document.head.appendChild(b);
+      };
+      try {
+        if (!window.caches || !window.isSecureContext) { compile(); return; }
+        caches.open(CACHE).then(function (c) { return c.match(key); })
+          .then(function (r) { return r ? r.text() : null; })
+          .then(function (code) { if (code) exec(code); else compile(); })
+          .catch(function () { if (!ran) compile(); });
+      } catch (e) { compile(); }
+    })();
   </script>
 </body>
 </html>
