@@ -433,7 +433,7 @@
     const { useState, useEffect, useRef, useMemo, Fragment } = React;
 
     // 網頁版本時間：每次改版務必手動更新（不是頁面載入時間，是程式碼最後修改時間）
-    const APP_VERSION = '2026/12/02 16:00';
+    const APP_VERSION = '2026/12/02 16:30';
 
     /* ===================================================================
        共用工具
@@ -9277,6 +9277,54 @@ Build the wall first. Attack second.`)}
        若舊資料實際用詞不同，非「已結清」的一律歸類到「執行中」清單，
        不會讓資料在畫面上憑空消失，但分類可能需要 Boss 之後核對舊資料調整。
     =================================================================== */
+    /* 信用卡分期「首期繳款月」：比照 [END:]／[FREQ:]，存在 note 的隱藏標記 [START:YYYY-MM]，不動後端欄位。
+       不錨定字串結尾（存檔時放在 END／FREQ 標記之前，FREQ 仍維持在最尾端）。 */
+    const START_TAG_REGEX = /\s*\[START:(\d{4}-\d{2})\]/;
+    function getInstallmentStart(note) {
+      const m = START_TAG_REGEX.exec(String(note || ''));
+      return m ? m[1] : '';
+    }
+    function stripStartTag(note) { return String(note || '').replace(START_TAG_REGEX, ''); }
+    function encodeNoteWithStart(note, start) {
+      const clean = stripStartTag(note);
+      if (!/^\d{4}-\d{2}$/.test(String(start || ''))) return clean;
+      return clean ? clean + ` [START:${start}]` : `[START:${start}]`;
+    }
+    // 年月序號（只比年月、不看日）
+    function ymIndex(y, m) { return y * 12 + (m - 1); }
+    function ymFromIndex(idx) { const y = Math.floor(idx / 12), m = idx - y * 12 + 1; return y + '-' + String(m).padStart(2, '0'); }
+
+    /* 信用卡「有效已繳期數」單一判斷來源（元件內 getEffectiveInstallmentPaid 只是帶入今天日期呼叫這裡）。
+       優先序：① note 有 [START:YYYY-MM] → (本月 − 首期月) + 1，夾在 0～總期數（首期在未來 = 0）
+               ② 沒有 START、有後端 installmentAsOf → 原值 + 經過月數（v1.3 既有邏輯，原封不動）
+               ③ 兩者都沒有 → 原值 installmentPaid */
+    function calcEffectiveInstallmentPaid(r, today) {
+      if (r.installmentTotal == null) return r.installmentPaid;
+      const now = today || new Date();
+      const start = /^(\d{4})-(\d{2})$/.exec(getInstallmentStart(r.note));
+      if (start) {
+        const paid = ymIndex(now.getFullYear(), now.getMonth() + 1) - ymIndex(parseInt(start[1], 10), parseInt(start[2], 10)) + 1;
+        return Math.max(0, Math.min(r.installmentTotal, paid));
+      }
+      if (r.installmentPaid == null) return r.installmentPaid;
+      if (!r.installmentAsOf) return r.installmentPaid;
+      const match = /^(\d{4})-(\d{2})/.exec(String(r.installmentAsOf));
+      if (!match) return r.installmentPaid;
+      const y = parseInt(match[1], 10), m = parseInt(match[2], 10);
+      let elapsed = (now.getFullYear() - y) * 12 + (now.getMonth() + 1 - m);
+      if (elapsed < 0) elapsed = 0;
+      return Math.min(r.installmentTotal, r.installmentPaid + elapsed);
+    }
+    // 表單預填：新增 → 登記當月的下個月；編輯沒有 START 的舊項目 → 本月 − 已繳 + 1
+    function defaultInstallmentStart(today) {
+      const now = today || new Date();
+      return ymFromIndex(ymIndex(now.getFullYear(), now.getMonth() + 1) + 1);
+    }
+    function startFromPaid(paid, today) {
+      const now = today || new Date();
+      return ymFromIndex(ymIndex(now.getFullYear(), now.getMonth() + 1) - (parseInt(paid, 10) || 0) + 1);
+    }
+
     function DebtTerminal({ isDarkMode, isEng, onDebtTotalChange, liquidityBufferFromAsset }) {
       const t = (zh, en) => isEng ? en : zh;
       function formatNumber(num) {
@@ -9351,7 +9399,7 @@ Build the wall first. Attack second.`)}
         return clean ? clean + ` [END:${endDate}]` : `[END:${endDate}]`;
       };
 
-      const emptyForm = { id: '', name: '', category: DEBT_CATEGORY_DEFAULT, partnerBank: '', deductBank: '', rate: '', fee: '', totalAmount: '', monthlyPay: '', endDate: '', status: DEBT_STATUS_ACTIVE, note: '', payFrequency: PAY_FREQ_MONTHLY, installmentTotal: '', installmentPaid: '', installmentAsOf: '', insuranceEndDate: '' };
+      const emptyForm = { id: '', name: '', category: DEBT_CATEGORY_DEFAULT, partnerBank: '', deductBank: '', rate: '', fee: '', totalAmount: '', monthlyPay: '', endDate: '', status: DEBT_STATUS_ACTIVE, note: '', payFrequency: PAY_FREQ_MONTHLY, installmentTotal: '', installmentPaid: '', installmentAsOf: '', insuranceEndDate: '', installmentStart: '' };
 
       const [records, setRecords] = useState([]);
       const [loading, setLoading] = useState(true);
@@ -9412,17 +9460,8 @@ Build the wall first. Attack second.`)}
       // 對 endDate 的手法一致)，刻意不用 new Date(installmentAsOf) 直接轉，避免時區解析造成的日期偏移。
       // 舊資料(還沒被存過一次、沒有 installmentAsOf)維持原樣顯示 installmentPaid，不強迫遷移。
       // (宣告位置需在 recordsByCategory/monthlyTotal 之前：兩者在 render 期間同步呼叫 isMonthlyPayEnded)
-      const getEffectiveInstallmentPaid = (r) => {
-        if (r.installmentTotal == null || r.installmentPaid == null) return r.installmentPaid;
-        if (!r.installmentAsOf) return r.installmentPaid;
-        const match = /^(\d{4})-(\d{2})/.exec(String(r.installmentAsOf));
-        if (!match) return r.installmentPaid;
-        const y = parseInt(match[1], 10), m = parseInt(match[2], 10);
-        const now = new Date();
-        let elapsed = (now.getFullYear() - y) * 12 + (now.getMonth() + 1 - m);
-        if (elapsed < 0) elapsed = 0;
-        return Math.min(r.installmentTotal, r.installmentPaid + elapsed);
-      };
+      // 單一判斷來源：[START:] → installmentAsOf → 原值（見模組層 calcEffectiveInstallmentPaid）
+      const getEffectiveInstallmentPaid = (r) => calcEffectiveInstallmentPaid(r, new Date());
 
       // 月付是否已結束（不計入月付總額與分類小計，畫面照常顯示）：
       // 信用卡分期有效已繳期數 ≥ 總期數；貸款／保險到期月早於本月（等於本月仍計入）
@@ -9675,7 +9714,7 @@ Build the wall first. Attack second.`)}
         return activeRecords.filter(r => (r.category || DEBT_CATEGORY_DEFAULT) === DEBT_CATEGORY_SUBSCRIPTION);
       }, [activeRecords]);
 
-      const openNewModal = () => { if (!writeLocked) setEditingRecord({ ...emptyForm }); };
+      const openNewModal = () => { if (!writeLocked) setEditingRecord({ ...emptyForm, installmentStart: defaultInstallmentStart(new Date()) }); };
       const openEditModal = (r) => !writeLocked && setEditingRecord({
         ...r,
         category: r.category || DEBT_CATEGORY_DEFAULT,
@@ -9683,7 +9722,10 @@ Build the wall first. Attack second.`)}
         // 保險到期年月從 note 隱藏標記解析回填，表單重新開啟編輯時看到的是乾淨的 YYYY-MM 值，
         // 不是原始的 [END:...] 標記文字
         insuranceEndDate: getInsuranceEndDate(r.note),
-        note: stripEndTag(stripFreqTag(r.note)),
+        note: stripStartTag(stripEndTag(stripFreqTag(r.note))),
+        // 首期繳款月：有 [START:] 用它；舊項目 → 本月 − 目前有效已繳 + 1；沒有分期資料 → 下個月
+        installmentStart: getInstallmentStart(r.note)
+          || (r.installmentPaid != null ? startFromPaid(getEffectiveInstallmentPaid(r), new Date()) : defaultInstallmentStart(new Date())),
         // 後端空值一律回傳 null，表單 number input 綁 null 會被 React 當成非受控，統一轉成空字串回填
         installmentTotal: r.installmentTotal != null ? String(r.installmentTotal) : '',
         // v1.3 — 用原始 r(數值型別)算出有效已繳期數再轉字串回填表單，讓使用者打開編輯視窗看到的
@@ -9714,10 +9756,17 @@ Build the wall first. Attack second.`)}
         const isInsurance = category === DEBT_CATEGORY_INSURANCE;
         // 標記組裝順序刻意固定：先包 END 標記、再包 FREQ 標記，確保 FREQ 標記最終仍落在字串最尾端
         // (FREQ_TAG_REGEX 靠 $ 錨定辨識，順序顛倒會讓既有月繳/年繳判斷失效)
+        // START 標記最內層，其後 END、最外層 FREQ（FREQ 仍在字串最尾端）；非信用卡不留 START
+        const startYm = isCreditCard && /^\d{4}-\d{2}$/.test(String(editingRecord.installmentStart || '')) ? editingRecord.installmentStart : '';
         const noteWithTags = encodeNoteWithFreq(
-          encodeNoteWithEndDate(editingRecord.note, isInsurance ? editingRecord.insuranceEndDate : ''),
+          encodeNoteWithEndDate(encodeNoteWithStart(editingRecord.note, startYm), isInsurance ? editingRecord.insuranceEndDate : ''),
           editingRecord.payFrequency
         );
+        // 有首期月 → installmentPaid 一併寫成當下推算值，讓後端數字與畫面一致
+        const startTotal = parseInstallmentInput(editingRecord.installmentTotal);
+        const paidToSave = isCreditCard && startYm && startTotal != null
+          ? calcEffectiveInstallmentPaid({ installmentTotal: startTotal, installmentPaid: null, note: '[START:' + startYm + ']' }, new Date())
+          : (isCreditCard ? parseInstallmentInput(editingRecord.installmentPaid) : null);
         const payload = {
           id: editingRecord.id || '',
           name: editingRecord.name,
@@ -9732,7 +9781,7 @@ Build the wall first. Attack second.`)}
           status: editingRecord.status,
           note: noteWithTags,
           installmentTotal: isCreditCard ? parseInstallmentInput(editingRecord.installmentTotal) : null,
-          installmentPaid: isCreditCard ? parseInstallmentInput(editingRecord.installmentPaid) : null
+          installmentPaid: paidToSave
         };
         gasDebtAPI('saveLoanRecord', payload).then(res => {
           setSaving(false);
@@ -9829,6 +9878,11 @@ Build the wall first. Attack second.`)}
                        `Paid ${creditCardEffectivePaid || 0} / ${r.installmentTotal}, ${Math.max(0, r.installmentTotal - (creditCardEffectivePaid || 0))} left`)}
                   </div>
                 )}
+                {category === DEBT_CATEGORY_CREDIT_CARD && r.installmentTotal != null && !getInstallmentStart(r.note) && (
+                  <div className="text-xs font-bold text-amber-600 dark:text-amber-400 mt-0.5">
+                    {t('尚未設定首期月，期數不會自動更新，點開編輯儲存一次即可', 'First payment month not set — paid count will not auto-update; open Edit and save once')}
+                  </div>
+                )}
               </div>
               {!isSubscription && (
                 <div>
@@ -9871,10 +9925,10 @@ Build the wall first. Attack second.`)}
               <button onClick={() => { if (!writeLocked) setDeleteTarget(r.id); }} disabled={writeLocked} title={writeLocked ? WRITE_LOCK_HINT : undefined} style={writeLocked ? { opacity: 0.4, cursor: 'not-allowed' } : undefined} className={isPaidOff ? "tech-btn px-4 py-2.5 text-sm font-black bg-rose-500 hover:bg-rose-600 text-white border-2 border-rose-600 shadow-lg animate-pulse" : "tech-btn px-4 py-2 text-sm font-bold bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800"}>{isPaidOff ? t('🗑️ 清除', '🗑️ CLEAR') : t('刪除', 'DELETE')}</button>
             </div>
           </div>
-          {stripEndTag(stripFreqTag(r.note)) && (
+          {stripStartTag(stripEndTag(stripFreqTag(r.note))) && (
             <div className="flex items-start gap-2 px-3 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50">
               <span className="text-amber-500 dark:text-amber-400 animate-pulse shrink-0">📌</span>
-              <span className="text-sm font-bold text-amber-700 dark:text-amber-300">{stripEndTag(stripFreqTag(r.note))}</span>
+              <span className="text-sm font-bold text-amber-700 dark:text-amber-300">{stripStartTag(stripEndTag(stripFreqTag(r.note)))}</span>
             </div>
           )}
           </div>
@@ -10277,7 +10331,16 @@ Build the wall first. Attack second.`)}
                     {(editingRecord.category || DEBT_CATEGORY_DEFAULT) === DEBT_CATEGORY_CREDIT_CARD && (
                       <Fragment>
                         <div><label className="block text-xs font-bold uppercase tracking-widest text-slate-400 mb-1">{t('總期數', 'INSTALLMENT TOTAL')}</label><input type="number" name="installmentTotal" value={editingRecord.installmentTotal} onChange={handleFormChange} className="w-full tech-input" /></div>
-                        <div><label className="block text-xs font-bold uppercase tracking-widest text-slate-400 mb-1">{t('已繳期數', 'INSTALLMENT PAID')}</label><input type="number" name="installmentPaid" value={editingRecord.installmentPaid} onChange={handleFormChange} className="w-full tech-input" /></div>
+                        <div><label className="block text-xs font-bold uppercase tracking-widest text-slate-400 mb-1">{t('首期繳款月', 'FIRST PAYMENT MONTH')}</label><input type="month" name="installmentStart" value={editingRecord.installmentStart || ''} onChange={handleFormChange} className="w-full tech-input" /></div>
+                        {(() => {
+                          const tot = parseInstallmentInput(editingRecord.installmentTotal);
+                          const autoPaid = /^\d{4}-\d{2}$/.test(String(editingRecord.installmentStart || '')) && tot != null
+                            ? calcEffectiveInstallmentPaid({ installmentTotal: tot, installmentPaid: null, note: '[START:' + editingRecord.installmentStart + ']' }, new Date())
+                            : null;
+                          return autoPaid != null
+                            ? <div><label className="block text-xs font-bold uppercase tracking-widest text-slate-400 mb-1">{t('已繳期數（依首期月自動推算）', 'INSTALLMENT PAID (AUTO)')}</label><input type="number" value={autoPaid} readOnly className="w-full tech-input opacity-70" /></div>
+                            : <div><label className="block text-xs font-bold uppercase tracking-widest text-slate-400 mb-1">{t('已繳期數', 'INSTALLMENT PAID')}</label><input type="number" name="installmentPaid" value={editingRecord.installmentPaid} onChange={handleFormChange} className="w-full tech-input" /></div>;
+                        })()}
                       </Fragment>
                     )}
                     {/* v1.9 — 到期年月只對「保險」類型顯示，存檔時編碼成 note 隱藏標記([END:YYYY-MM])，

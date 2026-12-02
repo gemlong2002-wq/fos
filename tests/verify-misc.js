@@ -266,6 +266,29 @@ async function runInjectScenario(aBehavior, bBehavior, initialDone) {
   chk('打字中不寫 formData（onChange 只改 local state）', H.includes("onChange={(e) => { setText(e.target.value); if (bad) setBad(false); }}"), true);
   chk('Enter 先 commit 合法才跳格', H.includes('if (commit() && onEnter) onEnter(e);'), true);
   console.log('');
+  console.log('【項目9】信用卡分期 已繳期數 calcEffectiveInstallmentPaid（[START:] 優先）');
+  const inst = eval(slice('    /* 信用卡分期「首期繳款月」', '    function DebtTerminal(') + '; ({ eff: calcEffectiveInstallmentPaid, enc: encodeNoteWithStart, get: getInstallmentStart, strip: stripStartTag, def: defaultInstallmentStart, from: startFromPaid })');
+  /* 日期一律用本機 new Date(y, m-1, d)；只比年月。手推：已繳 = (本月 − 首期月) + 1，夾 0～總期數
+     ① 首期 2026-11、今天 2026-12-02 → (2026×12+12) − (2026×12+11) + 1 = 2
+     ② 首期 2026-12、今天 2026-12-01 → 0 + 1 = 1
+     ③ 首期 2027-01、今天 2026-12-31 → −1 + 1 = 0
+     ④ 首期 2025-01、今天 2026-12-15、總 12 → 23 + 1 = 24 → 封頂 12
+     ⑤ 無首期、原值 5 → 5
+     ⑥ 首期 2026-12、今天 2027-01-01 → 1 + 1 = 2（跨年）
+     ⑦ 首期 2026-10 且 installmentAsOf 2026-06（原值 1）、今天 2026-12-10 → 以首期為準：2 + 1 = 3（若走 asOf 會是 1 + 6 = 7） */
+  const C12 = (start, extra) => Object.assign({ installmentTotal: 12, installmentPaid: null, note: start ? '分期 [START:' + start + ']' : '分期' }, extra || {});
+  chk('① 2026-11 / 2026-12-02 → 2', inst.eff(C12('2026-11'), new Date(2026, 11, 2)), 2);
+  chk('② 2026-12 / 2026-12-01 → 1', inst.eff(C12('2026-12'), new Date(2026, 11, 1)), 1);
+  chk('③ 2027-01 / 2026-12-31 → 0', inst.eff(C12('2027-01'), new Date(2026, 11, 31)), 0);
+  chk('④ 2025-01 / 2026-12-15、總 12 → 12（封頂）', inst.eff(C12('2025-01'), new Date(2026, 11, 15)), 12);
+  chk('⑤ 無首期、原值 5 → 5', inst.eff(C12('', { installmentPaid: 5 }), new Date(2026, 11, 15)), 5);
+  chk('⑥ 2026-12 / 2027-01-01 → 2（跨年）', inst.eff(C12('2026-12'), new Date(2027, 0, 1)), 2);
+  chk('⑦ 有首期也有 installmentAsOf → 以首期為準 3', inst.eff(C12('2026-10', { installmentPaid: 1, installmentAsOf: '2026-06-15' }), new Date(2026, 11, 10)), 3);
+  chk('標記與 END／FREQ 並存可讀回', inst.get('備註 [START:2026-11] [END:2027-01] [FREQ:YEARLY]'), '2026-11');
+  chk('顯示時濾掉 START', inst.strip('備註 [START:2026-11]'), '備註');
+  chk('新增預設：2026-12 登記 → 2027-01', inst.def(new Date(2026, 11, 2)), '2027-01');
+  chk('舊項目預填：本月 2026-12、已繳 5 → 2026-08', inst.from(5, new Date(2026, 11, 2)), '2026-08');
+  console.log('');
   console.log(fail === 0 ? '>>> 全部通過' : '>>> ' + fail + ' 組失敗');
   process.exit(fail === 0 ? 0 : 1);
 })();
