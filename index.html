@@ -433,7 +433,7 @@
     const { useState, useEffect, useRef, useMemo, Fragment } = React;
 
     // 網頁版本時間：每次改版務必手動更新（不是頁面載入時間，是程式碼最後修改時間）
-    const APP_VERSION = '2026/12/02 10:40';
+    const APP_VERSION = '2026/12/02 15:37';
 
     /* ===================================================================
        共用工具
@@ -664,6 +664,23 @@
       const m = Math.max(a, b);
       if (m <= 0) return false;
       return Math.abs(a - b) / m <= BALANCE_ANCHOR_TOLERANCE;
+    }
+
+    /* 安全算式解析（不用 eval／Function）：只允許數字、+ -、小數點、千分位逗號、空白。
+       空字串 → { ok:true, value:'' }（清空欄位）；合法 → { ok:true, value:數字, expr:是否含運算 }；
+       其餘 → { ok:false }。結果去除浮點尾差（四捨五入到 10 位小數）。 */
+    function parseSimpleExpr(raw) {
+      const str = String(raw == null ? '' : raw);
+      if (!/^[0-9+\-.,\s]*$/.test(str)) return { ok: false };
+      const t = str.replace(/[\s,]/g, '');
+      if (t === '') return { ok: true, value: '', expr: false };
+      const NUM = '(?:\\d+(?:\\.\\d*)?|\\.\\d+)';
+      if (!new RegExp('^[+-]?' + NUM + '(?:[+-]' + NUM + ')*$').test(t)) return { ok: false };
+      const parts = t.match(new RegExp('[+-]?' + NUM, 'g'));
+      let sum = 0;
+      for (const p of parts) sum += parseFloat(p);
+      if (!Number.isFinite(sum)) return { ok: false };
+      return { ok: true, value: Math.round(sum * 1e10) / 1e10, expr: /\d[+-]/.test(t) };
     }
 
     /* 依 00675L／00631L 目前市值比例拆分金額。兩檔市值都拿不到（相加 ≤ 0）→ ok:false，
@@ -1696,6 +1713,43 @@
     /* ===================================================================
        FOS 子元件 (Boss Terminal v12.2)  — isDarkMode / isEng 由 AppShell 注入
     =================================================================== */
+    /* 算式輸入欄：打字中只存在自己的 local state（不寫 formData／localStorage、不觸發計算）；
+       Enter 或 blur 時共用 commit：合法 → 寫回欄位並經 onCommit 走原本的寫入路徑；不合法 → 標紅、保留原文。
+       外部改了 value（例如讀入存檔回填）→ local state 跟著同步。 */
+    const ExprNumberInput = ({ name, value, onCommit, onEnter, inputRef, className, placeholder }) => {
+      const ext = value == null ? '' : String(value);
+      const [text, setText] = React.useState(ext);
+      const [bad, setBad] = React.useState(false);
+      React.useEffect(() => { setText(ext); setBad(false); }, [ext]);
+      const commit = () => {
+        const r = parseSimpleExpr(text);
+        if (!r.ok) { setBad(true); return false; }
+        setBad(false);
+        const v = r.value === '' ? '' : String(r.value);
+        setText(v);
+        if (v !== ext) onCommit({ target: { name: name, value: v } });
+        return true;
+      };
+      const live = parseSimpleExpr(text);
+      const preview = live.ok && live.expr ? '= ' + live.value.toLocaleString(undefined, { maximumFractionDigits: 10 }) : '';
+      return (
+        <React.Fragment>
+          <input type="text" inputMode="text" enterKeyHint="next" name={name} value={text}
+                 onChange={(e) => { setText(e.target.value); if (bad) setBad(false); }}
+                 onBlur={commit}
+                 onKeyDown={(e) => {
+                   if (e.key !== 'Enter') return;
+                   e.preventDefault();
+                   if (commit() && onEnter) onEnter(e);   // 先算並寫入，再跳下一格；不合法就留在原欄
+                 }}
+                 ref={inputRef} className={className} placeholder={placeholder} aria-invalid={bad ? 'true' : undefined}
+                 style={bad ? { borderColor: '#ef4444', boxShadow: '0 0 0 3px rgba(239,68,68,0.25)' } : undefined} />
+          {bad ? <div className="mt-1 text-xs font-mono font-bold" style={{ color: '#ef4444' }}>算式不合法（只接受數字、+、-）</div>
+               : preview ? <div className="mt-1 text-xs font-mono font-bold text-violet-500">{preview}</div> : null}
+        </React.Fragment>
+      );
+    };
+
     function FosTerminal({ isDarkMode, isEng, onInjectPrefill, onLAmountChange, onPledgeRateChange, debtMonthlyTotal, totalAssetsFromAsset, bAccountFromAsset, onLiquidityBufferChange }) {
       /* v15.0 §4.2 — 燈號三段制（原 ZONE1/2/3/DANGER 四段作廢，🟠 310~330 撤銷）：
            🟢 GREEN  MR ≥ 350
@@ -4168,11 +4222,11 @@
                         <div className="grid grid-cols-2 gap-4">
                           <div>
                             <label className="block text-sm font-bold mb-1 text-slate-500 uppercase tracking-wider">00675L</label>
-                            <input type="number" inputMode="decimal" name="p1_00675L" value={formData.p1_00675L} onChange={handleInputChange} onKeyDown={handleEnterJump(aInputRefs, 3)} ref={el => aInputRefs.current[3] = el} className="w-full tech-input font-mono text-lg py-2 focus:border-violet-400 focus:shadow-[0_0_0_4px_rgba(139,92,246,0.15)] dark:focus:shadow-[0_0_0_4px_rgba(139,92,246,0.25)]" placeholder="0" />
+                            <ExprNumberInput name="p1_00675L" value={formData.p1_00675L} onCommit={handleInputChange} onEnter={handleEnterJump(aInputRefs, 3)} inputRef={el => aInputRefs.current[3] = el} className="w-full tech-input font-mono text-lg py-2 focus:border-violet-400 focus:shadow-[0_0_0_4px_rgba(139,92,246,0.15)] dark:focus:shadow-[0_0_0_4px_rgba(139,92,246,0.25)]" placeholder="0" />
                           </div>
                           <div>
                             <label className="block text-sm font-bold mb-1 text-slate-500 uppercase tracking-wider">00631L</label>
-                            <input type="number" inputMode="decimal" name="p1_00631L" value={formData.p1_00631L} onChange={handleInputChange} onKeyDown={handleEnterJump(aInputRefs, 4)} ref={el => aInputRefs.current[4] = el} className="w-full tech-input font-mono text-lg py-2 focus:border-violet-400 focus:shadow-[0_0_0_4px_rgba(139,92,246,0.15)] dark:focus:shadow-[0_0_0_4px_rgba(139,92,246,0.25)]" placeholder="0" />
+                            <ExprNumberInput name="p1_00631L" value={formData.p1_00631L} onCommit={handleInputChange} onEnter={handleEnterJump(aInputRefs, 4)} inputRef={el => aInputRefs.current[4] = el} className="w-full tech-input font-mono text-lg py-2 focus:border-violet-400 focus:shadow-[0_0_0_4px_rgba(139,92,246,0.15)] dark:focus:shadow-[0_0_0_4px_rgba(139,92,246,0.25)]" placeholder="0" />
                           </div>
                         </div>
                         <div className="text-right mt-2 text-sm font-bold text-slate-500 dark:text-slate-400 tracking-wider">
