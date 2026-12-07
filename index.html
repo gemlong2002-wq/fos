@@ -433,7 +433,7 @@
     const { useState, useEffect, useRef, useMemo, Fragment } = React;
 
     // 網頁版本時間：每次改版務必手動更新（不是頁面載入時間，是程式碼最後修改時間）
-    const APP_VERSION = '2026/12/02 16:40';
+    const APP_VERSION = '2026/12/07 13:25';
 
     /* ===================================================================
        共用工具
@@ -5636,7 +5636,7 @@ Build the wall first. Attack second.`)}
                 ts: d.getTime(),
                 year: d.getFullYear(),
                 value: Number(r && r.總資產) || 0,
-                note: (r && r.備註) || ''
+                note: String((r && r.備註) || '').replace(/\s*\[IN:[^\]]*\]/g, '')
             };
         }).filter((p) => Number.isFinite(p.ts));
     };
@@ -7687,6 +7687,197 @@ Build the wall first. Attack second.`)}
         );
     };
 
+    /* ===================== ASSET 每月損益（v1）=====================
+       淨值 = ASSET 總資產 − L（該筆日期當天或之前最後一筆 FOS 存檔的 L；相差 > 45 天 = L 過期，該月跳過）
+       月底值 = 當月最後一筆 ASSET 紀錄；月初淨值 = 上一個有效月的月底淨值
+       淨入金 = 備註隱藏標記 [IN:金額] 加總（可負），從上一個有效月之後累計到本月
+       損益 = 淨值變動 − 淨入金；報酬率 = 損益 ÷ 月初淨值（月初淨值 ≤ 0 → null）
+       純函式：不讀全域、不改輸入。 */
+    const PNL_L_STALE_DAYS = 45;
+    const IN_TAG_REGEX_G = /\s*\[IN:\s*(-?[\d,]+(?:\.\d+)?)\s*\]/g;
+    function parseInTags(note) {
+      const s = String(note == null ? '' : note);
+      let sum = 0, found = false, m;
+      const re = new RegExp(IN_TAG_REGEX_G.source, 'g');
+      while ((m = re.exec(s))) {
+        const v = parseFloat(m[1].replace(/,/g, ''));
+        if (Number.isFinite(v)) { sum += v; found = true; }
+      }
+      return { found, sum };
+    }
+    function stripInTags(note) { return String(note == null ? '' : note).replace(new RegExp(IN_TAG_REGEX_G.source, 'g'), ''); }
+    // 日期 → 當地午夜 ms；接受 Date、YYYYMMDD、YYYY/MM/DD、YYYY-MM-DD（後面可接時間）；解析失敗 NaN
+    function pnlDayTs(v) {
+      if (v instanceof Date) return isNaN(v.getTime()) ? NaN : new Date(v.getFullYear(), v.getMonth(), v.getDate()).getTime();
+      const s = String(v == null ? '' : v).trim();
+      const m = /^(\d{4})[\/-]?(\d{1,2})[\/-]?(\d{1,2})(?!\d)/.exec(s);
+      if (!m) return NaN;
+      const d = new Date(+m[1], +m[2] - 1, +m[3]);
+      if (d.getFullYear() !== +m[1] || d.getMonth() !== +m[2] - 1 || d.getDate() !== +m[3]) return NaN;
+      return d.getTime();
+    }
+    function buildMonthlyPnl(assetRecords, fosRecords) {
+      const ymOf = (ts) => { const d = new Date(ts); return d.getFullYear() * 12 + d.getMonth(); };
+      const ymStr = (i) => Math.floor(i / 12) + '-' + String(i % 12 + 1).padStart(2, '0');
+      const fos = (Array.isArray(fosRecords) ? fosRecords : []).map(r => ({
+        ts: pnlDayTs(r && r.dateId), l: parseFloat(r && r.lAmount)
+      })).filter(r => Number.isFinite(r.ts) && Number.isFinite(r.l)).sort((a, b) => a.ts - b.ts);
+      const assets = (Array.isArray(assetRecords) ? assetRecords : []).map((r, i) => ({
+        ts: pnlDayTs(r && r.日期), total: Number(r && r.總資產), note: r && r.備註, i
+      })).filter(r => Number.isFinite(r.ts) && Number.isFinite(r.total)).sort((a, b) => a.ts - b.ts || a.i - b.i);
+      const empty = { months: [], stats: { byYear: {}, validCount: 0, winCount: 0, winRate: null, maxGain: null, maxLoss: null, untaggedCount: 0 } };
+      if (!assets.length) return empty;
+      const byYm = new Map();
+      assets.forEach(a => { const k = ymOf(a.ts); if (!byYm.has(k)) byYm.set(k, []); byYm.get(k).push(a); });
+      const lAt = (ts) => { let hit = null; for (const f of fos) { if (f.ts <= ts) hit = f; else break; } return hit; };
+      const first = ymOf(assets[0].ts), last = ymOf(assets[assets.length - 1].ts);
+      const months = [];
+      let prev = null, pendIn = 0, pendTagged = false;
+      for (let k = first; k <= last; k++) {
+        const recs = byYm.get(k);
+        if (!recs) { months.push({ ym: ymStr(k), status: 'none' }); continue; }
+        recs.forEach(r => { const t = parseInTags(r.note); if (t.found) { pendIn += t.sum; pendTagged = true; } });
+        const end = recs[recs.length - 1];
+        const f = lAt(end.ts);
+        const lagDays = f ? Math.round((end.ts - f.ts) / 86400000) : null;
+        if (!f || lagDays > PNL_L_STALE_DAYS) {
+          months.push({ ym: ymStr(k), status: 'stale', total: end.total, lagDays });
+          continue;
+        }
+        const nw = end.total - f.l;
+        if (!prev) {
+          months.push({ ym: ymStr(k), status: 'base', total: end.total, l: f.l, netWorth: nw });
+        } else {
+          const change = nw - prev.nw;
+          const pnl = change - pendIn;
+          months.push({
+            ym: ymStr(k), status: 'ok', total: end.total, l: f.l, netWorth: nw, openNetWorth: prev.nw,
+            change, inflow: pendIn, hasIn: pendTagged, pnl,
+            ret: prev.nw > 0 ? pnl / prev.nw : null, spanMonths: k - prev.k
+          });
+        }
+        prev = { k, nw }; pendIn = 0; pendTagged = false;
+      }
+      const valid = months.filter(m => m.status === 'ok');
+      const byYear = {};
+      valid.forEach(m => { const y = m.ym.slice(0, 4); byYear[y] = (byYear[y] || 0) + m.pnl; });
+      const winCount = valid.filter(m => m.pnl > 0).length;
+      const gains = valid.map(m => m.pnl);
+      return { months, stats: {
+        byYear, validCount: valid.length, winCount,
+        winRate: valid.length ? winCount / valid.length : null,
+        maxGain: gains.length && Math.max(...gains) > 0 ? valid.find(m => m.pnl === Math.max(...gains)) : null,
+        maxLoss: gains.length && Math.min(...gains) < 0 ? valid.find(m => m.pnl === Math.min(...gains)) : null,
+        untaggedCount: valid.filter(m => !m.hasIn).length
+      } };
+    }
+    // FOS 完整歷史：同一個 session 只抓一次（展開卡片時才抓）
+    let __pnlFosCache = null;
+
+    const MonthlyPnlCard = ({ data, cacheStatus }) => {
+        const [open, setOpen] = useState(false);
+        const [st, setSt] = useState(() => __pnlFosCache ? { s: 'ok', fos: __pnlFosCache.fos, at: __pnlFosCache.at } : { s: 'idle' });
+        const load = async () => {
+            setSt({ s: 'loading' });
+            try {
+                const res = await gasAPI('getHistoryData');
+                if (!res || !res.success || !Array.isArray(res.data)) throw new Error((res && res.error) || '回傳格式錯誤');
+                __pnlFosCache = { fos: res.data, at: Date.now() };
+                setSt({ s: 'ok', fos: res.data, at: __pnlFosCache.at });
+            } catch (e) {
+                setSt({ s: 'error', err: (e && e.message) || '未知錯誤（後端未回傳原因）' });
+            }
+        };
+        const toggle = () => { const n = !open; setOpen(n); if (n && st.s === 'idle') load(); };
+        const result = useMemo(() => st.s === 'ok' ? buildMonthlyPnl(data, st.fos) : null, [data, st]);
+        const fmt = (v) => (v > 0 ? '+' : '') + Math.round(v).toLocaleString();
+        const pct = (v) => v == null ? '—' : (v > 0 ? '+' : '') + (v * 100).toFixed(2) + '%';
+        const tone = (v) => v > 0 ? 'text-red-500' : v < 0 ? 'text-green-500' : 'text-slate-400';
+        const fmtTime = (ts) => { const d = new Date(ts); return d.getFullYear() + '/' + String(d.getMonth() + 1).padStart(2, '0') + '/' + String(d.getDate()).padStart(2, '0') + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
+        const months = result ? result.months : [];
+        const okMonths = months.filter(m => m.status === 'ok');
+        const maxAbs = okMonths.reduce((a, m) => Math.max(a, Math.abs(m.pnl)), 0) || 1;
+        const stats = result && result.stats;
+        return (
+            <div className="glass-card p-8 rounded-2xl shadow-lg border border-slate-200 dark:border-transparent relative z-10" data-pnl-card="1">
+                <button type="button" onClick={toggle} className="w-full flex justify-between items-center text-left">
+                    <h3 className="text-2xl font-mono text-slate-800 dark:text-amber-600 uppercase tracking-widest font-extrabold">每月損益 Monthly P&amp;L</h3>
+                    <span className="font-mono text-lg text-slate-500 dark:text-amber-500">{open ? '▲ 收合' : '▼ 展開'}</span>
+                </button>
+                {open && (
+                    <div className="mt-6">
+                        {st.s === 'loading' && <div className="font-mono text-slate-500 dark:text-amber-500 py-6 text-center">載入中…</div>}
+                        {st.s === 'error' && (
+                            <div className="p-4 rounded-lg border border-rose-300 bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 flex flex-wrap items-center gap-3">
+                                <span className="font-bold">FOS 歷史載入失敗：{st.err}</span>
+                                <button type="button" onClick={load} className="px-4 py-1 rounded-lg border border-rose-400 font-bold">重試</button>
+                            </div>
+                        )}
+                        {st.s === 'ok' && result && (
+                            <div>
+                                <div className="text-xs text-slate-500 dark:text-amber-600/80 mb-4 leading-relaxed">
+                                    淨值 = ASSET 總資產 − L（不含其他負債）。美股以匯率換算台幣，匯率波動也算進損益。
+                                    {' '}FOS 資料時間 {fmtTime(st.at)}{cacheStatus && cacheStatus.showing && cacheStatus.oldestTs ? '；ASSET 資料時間 ' + fmtTime(cacheStatus.oldestTs) + '（快取）' : ''}
+                                </div>
+                                {okMonths.length === 0 ? <div className="font-mono text-slate-500 py-6 text-center">有效月份不足（至少需要兩個有效月）</div> : (
+                                    <div>
+                                        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
+                                            <div className="p-4 rounded-xl border border-slate-200 dark:border-amber-400/20">
+                                                <div className="text-xs tracking-widest text-slate-500 dark:text-amber-600">年度累計</div>
+                                                {Object.keys(stats.byYear).sort().reverse().map(y => <div key={y} className="font-mono font-bold"><span className="text-slate-500 mr-2">{y}</span><span className={tone(stats.byYear[y])}>{fmt(stats.byYear[y])}</span></div>)}
+                                            </div>
+                                            <div className="p-4 rounded-xl border border-slate-200 dark:border-amber-400/20">
+                                                <div className="text-xs tracking-widest text-slate-500 dark:text-amber-600">勝率</div>
+                                                <div className="font-mono font-bold text-2xl text-slate-800 dark:text-amber-300">{(stats.winRate * 100).toFixed(0)}%</div>
+                                                <div className="text-xs text-slate-500">{stats.winCount} / {stats.validCount} 個月</div>
+                                            </div>
+                                            <div className="p-4 rounded-xl border border-slate-200 dark:border-amber-400/20">
+                                                <div className="text-xs tracking-widest text-slate-500 dark:text-amber-600">最大單月獲利</div>
+                                                <div className={'font-mono font-bold text-xl ' + (stats.maxGain ? tone(1) : 'text-slate-400')}>{stats.maxGain ? fmt(stats.maxGain.pnl) : '—'}</div>
+                                                <div className="text-xs text-slate-500">{stats.maxGain ? stats.maxGain.ym : ''}</div>
+                                            </div>
+                                            <div className="p-4 rounded-xl border border-slate-200 dark:border-amber-400/20">
+                                                <div className="text-xs tracking-widest text-slate-500 dark:text-amber-600">最大單月虧損</div>
+                                                <div className={'font-mono font-bold text-xl ' + (stats.maxLoss ? tone(-1) : 'text-slate-400')}>{stats.maxLoss ? fmt(stats.maxLoss.pnl) : '—'}</div>
+                                                <div className="text-xs text-slate-500">{stats.maxLoss ? stats.maxLoss.ym : ''}</div>
+                                            </div>
+                                        </div>
+                                        {stats.untaggedCount > 0 && <div className="text-xs italic text-amber-600 mb-4">＊統計含未標入金月份 {stats.untaggedCount} 個（該月數字為淨值月變動，含入金）</div>}
+                                        <div className="flex items-end gap-1 h-40 mb-6 border-b border-slate-300 dark:border-amber-700/50">
+                                            {okMonths.map(m => (
+                                                <div key={m.ym} className="flex-1 h-full flex flex-col justify-end items-center" title={m.ym + ' ' + fmt(m.pnl)}>
+                                                    <div style={{ height: Math.max(2, Math.abs(m.pnl) / maxAbs * 100) + '%', opacity: m.hasIn ? 1 : 0.55 }} className={'w-full rounded-t ' + (m.pnl >= 0 ? 'bg-red-500' : 'bg-green-500')}></div>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </div>
+                                )}
+                                <div className="space-y-1 font-mono text-sm">
+                                    {months.slice().reverse().map(m => (
+                                        <div key={m.ym} className="flex flex-wrap justify-between gap-2 py-1 border-b border-slate-100 dark:border-amber-900/30">
+                                            <span className="text-slate-600 dark:text-amber-500 font-bold">{m.ym}{m.status === 'ok' && m.spanMonths > 1 ? <span className="ml-2 text-xs text-amber-600">跨 {m.spanMonths} 個月</span> : null}</span>
+                                            {m.status === 'none' && <span className="text-slate-400">無紀錄</span>}
+                                            {m.status === 'stale' && <span className="text-slate-400">L 過期（跳過）</span>}
+                                            {m.status === 'base' && <span className="text-slate-400">起始月（無月初淨值）</span>}
+                                            {m.status === 'ok' && (
+                                                <span className={m.hasIn ? '' : 'italic'}>
+                                                    <span className="text-xs text-slate-500 mr-2">{m.hasIn ? '損益' : '淨值月變動（含入金）'}</span>
+                                                    <span className={'font-bold ' + tone(m.pnl)}>{fmt(m.pnl)}</span>
+                                                    <span className={'ml-2 ' + tone(m.pnl)}>{pct(m.ret)}</span>
+                                                    {m.hasIn && m.inflow !== 0 ? <span className="ml-2 text-xs text-slate-500">入金 {fmt(m.inflow)}</span> : null}
+                                                </span>
+                                            )}
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                        )}
+                    </div>
+                )}
+            </div>
+        );
+    };
+
     const AssetTerminal = ({ theme, assetPrefill, clearPrefill, lAmount, onTotalAssetsChange, onBAccountChange }) => {
         const tierConfigs = useMemo(() => {
             return compoundTargets.map((data, index) => {
@@ -9003,6 +9194,8 @@ Build the wall first. Attack second.`)}
                         </div>
                     </div>
                 </div>
+
+                <MonthlyPnlCard data={data} cacheStatus={cacheStatus} />
 
                 <div className="glass-card p-10 rounded-2xl stagger-3 relative z-10 overflow-hidden group shadow-lg border border-slate-200 dark:border-transparent">
                     <h3 className="text-3xl font-mono text-slate-800 dark:text-amber-600 mb-8 uppercase tracking-widest font-extrabold relative z-10 vibe-hover-text">資料庫 Archives</h3>
