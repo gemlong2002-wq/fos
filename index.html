@@ -433,7 +433,7 @@
     const { useState, useEffect, useRef, useMemo, Fragment } = React;
 
     // 網頁版本時間：每次改版務必手動更新（不是頁面載入時間，是程式碼最後修改時間）
-    const APP_VERSION = '2026/12/07 13:43';
+    const APP_VERSION = '2026/12/07 13:55';
 
     /* ===================================================================
        共用工具
@@ -9469,31 +9469,6 @@ Build the wall first. Attack second.`)}
       return ymFromIndex(ymIndex(now.getFullYear(), now.getMonth() + 1) - (parseInt(paid, 10) || 0) + 1);
     }
 
-    /* 一次性：分期信用卡全部 +1 期（Boss 2026-12-02 指示）。
-       把 [START:] 插在 note 的 [END:]／[FREQ:] 標記之前，FREQ 仍維持在字串最尾端。 */
-    function noteWithStartTag(note, start) {
-      const clean = stripStartTag(note);
-      const tag = '[START:' + start + ']';
-      const m = /\s*\[(?:END|FREQ):[^\]]*\]/.exec(clean);
-      if (!m) return clean ? clean + ' ' + tag : tag;
-      const head = clean.slice(0, m.index);
-      return (head ? head + ' ' : '') + tag + clean.slice(m.index);
-    }
-    /* 試算清單（不寫入）：對象 = 未結清、類型為信用卡、有總期數的分期。
-       新已繳 = min(總期數, 目前有效已繳 + 1)；新已繳 ≥ 總期數 → 標記已結清。
-       同時寫入對應的首期繳款月（本月 − 新已繳 + 1），之後每月自動累加。 */
-    function planInstallmentPlusOne(records, today, opts) {
-      const out = [];
-      (records || []).forEach((r) => {
-        if (!r || r.status === opts.closed || (r.category || '') !== opts.creditCard || r.installmentTotal == null) return;
-        const total = r.installmentTotal;
-        const cur = calcEffectiveInstallmentPaid(r, today) || 0;
-        const next = Math.min(total, cur + 1);
-        out.push({ r: r, cur: cur, next: next, total: total, close: next >= total, start: startFromPaid(next, today) });
-      });
-      return out;
-    }
-
     function DebtTerminal({ isDarkMode, isEng, onDebtTotalChange, liquidityBufferFromAsset }) {
       const t = (zh, en) => isEng ? en : zh;
       function formatNumber(num) {
@@ -9579,11 +9554,6 @@ Build the wall first. Attack second.`)}
       const [editingRecord, setEditingRecord] = useState(null); // null=關閉；物件=開啟(有id為編輯，無id為新增)
       const [deleteTarget, setDeleteTarget] = useState(null);
       const [msg, setMsg] = useState('');
-      // 一次性 +1 期：plusOne = null（關）／{ plan, running, done, results }
-      const [plusOne, setPlusOne] = useState(null);
-      const PLUS_ONE_DONE_KEY = 'fos_debt_plus1_done';
-      const PLUS_ONE_IDS_KEY = 'fos_debt_plus1_ids';
-      const [plusOneDone, setPlusOneDone] = useState(() => !!safeGetStorage('fos_debt_plus1_done', ''));
 
       // v1.6 — 按類型分組收合。key 是 category（固定集合），預設全收合：缺 key 一律視為收合（false），
       // 只有明確存過 true 才是展開。
@@ -9962,56 +9932,6 @@ Build the wall first. Attack second.`)}
           if (res.success) { setEditingRecord(null); loadRecords(); }
           else { setMsg(res.message || t('儲存失敗', 'Save failed')); }
         }).catch(err => { setSaving(false); setMsg(err && err.message ? err.message : String(err)); });
-      };
-
-      const openPlusOne = () => {
-        if (writeLocked) return;
-        // 上次部分失敗時已寫成功的項目（記錄 id）不再列入，避免重按把成功的卡再加一次
-        let doneIds = [];
-        try { doneIds = JSON.parse(safeGetStorage(PLUS_ONE_IDS_KEY, '[]')) || []; } catch (e) { doneIds = []; }
-        const plan = planInstallmentPlusOne(records, new Date(), { closed: DEBT_STATUS_CLOSED, creditCard: DEBT_CATEGORY_CREDIT_CARD })
-          .filter(it => !doneIds.includes(String(it.r.id)));
-        setPlusOne({ plan: plan, skipped: doneIds.length, running: false, done: false, results: [] });
-      };
-      // 逐筆送出（循序，不並發），每筆沿用 handleSave 的同一組欄位；失敗只記錄、不中斷其他筆
-      const runPlusOne = async () => {
-        if (writeLocked || !plusOne || plusOne.running || plusOne.done) return;
-        setPlusOne(p => ({ ...p, running: true }));
-        const results = [];
-        for (const it of plusOne.plan) {
-          const r = it.r;
-          const payload = {
-            id: r.id || '',
-            name: r.name,
-            category: r.category || DEBT_CATEGORY_DEFAULT,
-            partnerBank: r.partnerBank,
-            deductBank: r.deductBank,
-            rate: parseFloat(r.rate) || 0,
-            fee: parseFloat(r.fee) || 0,
-            totalAmount: parseFloat(r.totalAmount) || 0,
-            monthlyPay: parseFloat(r.monthlyPay) || 0,
-            endDate: r.endDate,
-            status: it.close ? DEBT_STATUS_CLOSED : r.status,
-            note: noteWithStartTag(r.note, it.start),
-            installmentTotal: it.total,
-            installmentPaid: it.next
-          };
-          try {
-            const res = await gasDebtAPI('saveLoanRecord', payload);
-            const ok = !!(res && res.success);
-            results.push({ name: r.name, ok: ok, message: res && !res.success ? (res.message || '') : '' });
-            if (ok) {
-              let ids = [];
-              try { ids = JSON.parse(safeGetStorage(PLUS_ONE_IDS_KEY, '[]')) || []; } catch (e) { ids = []; }
-              if (!ids.includes(String(r.id))) { ids.push(String(r.id)); safeSetStorage(PLUS_ONE_IDS_KEY, JSON.stringify(ids)); }
-            }
-          } catch (err) {
-            results.push({ name: r.name, ok: false, message: err && err.message ? err.message : String(err) });
-          }
-        }
-        if (results.length > 0 && results.every(x => x.ok)) { safeSetStorage(PLUS_ONE_DONE_KEY, new Date().toISOString()); setPlusOneDone(true); }
-        setPlusOne(p => ({ ...p, running: false, done: true, results }));
-        loadRecords();
       };
 
       const handleDelete = () => {
@@ -10430,12 +10350,7 @@ Build the wall first. Attack second.`)}
 
             <div className="flex justify-between items-center">
               <h2 className="text-xl font-black uppercase text-slate-700 dark:text-slate-200">{t('貸款列表', 'LOAN LIST')}</h2>
-              <div className="flex flex-wrap justify-end gap-2">
-                {!plusOneDone && (
-                  <button onClick={openPlusOne} disabled={writeLocked || loading} className="tech-btn px-4 py-2.5 font-bold bg-amber-500 text-white disabled:opacity-50 disabled:cursor-not-allowed">{t('一次性：分期卡全部 +1 期', 'ONE-TIME: ALL INSTALLMENTS +1')}</button>
-                )}
-                <button onClick={openNewModal} disabled={writeLocked} className="tech-btn px-5 py-2.5 font-bold bg-sky-500 text-white disabled:opacity-50 disabled:cursor-not-allowed">{writeLocked ? WRITE_LOCK_HINT : <>+ {t('新增貸款', 'ADD LOAN')}</>}</button>
-              </div>
+              <button onClick={openNewModal} disabled={writeLocked} className="tech-btn px-5 py-2.5 font-bold bg-sky-500 text-white disabled:opacity-50 disabled:cursor-not-allowed">{writeLocked ? WRITE_LOCK_HINT : <>+ {t('新增貸款', 'ADD LOAN')}</>}</button>
             </div>
 
             {!loading && !loadError && (
@@ -10599,51 +10514,6 @@ Build the wall first. Attack second.`)}
                   <div className="flex justify-end gap-3 mt-6">
                     <button onClick={closeModal} className="tech-btn px-5 py-2.5 font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">{t('取消', 'CANCEL')}</button>
                     <button onClick={handleSave} disabled={saving || writeLocked} className={`tech-btn px-5 py-2.5 font-bold text-white ${saving || writeLocked ? 'bg-slate-400' : 'bg-sky-500'}`}>{saving ? t('儲存中...', 'SAVING...') : writeLocked ? WRITE_LOCK_HINT : t('儲存', 'SAVE')}</button>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {plusOne && (
-              <div className="fixed inset-0 z-[999] bg-black/40 flex items-center justify-center p-4" onClick={() => { if (!plusOne.running) setPlusOne(null); }}>
-                <div className="w-full max-w-lg tech-panel p-6 max-h-[85vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
-                  <div className="text-lg font-black text-slate-700 dark:text-slate-200 mb-1">{t('分期信用卡全部 +1 期', 'All credit-card installments +1')}</div>
-                  <div className="text-sm text-slate-400 mb-4">{t('先預覽，確認後才寫入。加 1 後繳完的卡會標記為「已結清」（不刪除，可再改回）；同時寫入首期繳款月，之後每月自動累加。', 'Preview first; nothing is written until you confirm. Cards that become fully paid are marked closed (not deleted). The first-payment month is also saved so counts auto-advance monthly.')}</div>
-                  {plusOne.skipped > 0 && (
-                    <div className="text-xs font-bold text-amber-600 dark:text-amber-400 mb-2">{t(`已略過上次已完成的 ${plusOne.skipped} 筆（不會重複加）。`, `Skipped ${plusOne.skipped} already-done item(s) from last run.`)}</div>
-                  )}
-                  {plusOne.plan.length === 0 ? (
-                    <div className="text-sm font-bold text-slate-500 mb-4">{t('沒有符合條件的分期信用卡（未結清且有總期數）。', 'No active credit-card installments with a total count.')}</div>
-                  ) : (
-                    <table className="w-full text-sm mb-4">
-                      <thead><tr className="text-xs text-slate-400 text-left"><th className="py-1">{t('名稱', 'NAME')}</th><th className="py-1 text-right">{t('目前', 'NOW')}</th><th className="py-1 text-right">{t('加 1 後', 'AFTER')}</th><th className="py-1 text-right">{t('處理', 'ACTION')}</th></tr></thead>
-                      <tbody>
-                        {plusOne.plan.map((it, i) => {
-                          const res = plusOne.results[i];
-                          return (
-                            <tr key={'p1-' + i} className="border-t border-slate-100 dark:border-slate-800">
-                              <td className="py-1.5 font-bold text-slate-700 dark:text-slate-200">{it.r.name}</td>
-                              <td className="py-1.5 text-right font-mono">{it.cur} / {it.total}</td>
-                              <td className="py-1.5 text-right font-mono">{it.next} / {it.total}</td>
-                              <td className={"py-1.5 text-right font-bold " + (it.close ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500')}>
-                                {res ? (res.ok ? t('✓ 完成', '✓ done') : t('✗ 失敗', '✗ failed') + (res.message ? '：' + res.message : '')) : (it.close ? t('標記已結清', 'mark closed') : t('+1 期', '+1'))}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  )}
-                  {plusOne.done && (
-                    <div className="text-sm font-bold mb-4 text-slate-600 dark:text-slate-300">
-                      {plusOne.results.every(x => x.ok) ? t('全部完成。', 'All done.') : t('部分失敗，請檢查上方標示失敗的項目（未自動重試）。', 'Some failed — check the rows marked failed (no automatic retry).')}
-                    </div>
-                  )}
-                  <div className="flex justify-end gap-3">
-                    <button onClick={() => setPlusOne(null)} disabled={plusOne.running} className="tech-btn px-5 py-2.5 font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 disabled:opacity-50">{plusOne.done ? t('關閉', 'CLOSE') : t('取消', 'CANCEL')}</button>
-                    {!plusOne.done && plusOne.plan.length > 0 && (
-                      <button onClick={runPlusOne} disabled={writeLocked || plusOne.running} className="tech-btn px-5 py-2.5 font-bold bg-amber-500 text-white disabled:opacity-50 disabled:cursor-not-allowed">{writeLocked ? WRITE_LOCK_HINT : plusOne.running ? t('寫入中…', 'SAVING…') : t(`確認寫入 ${plusOne.plan.length} 筆`, `CONFIRM ${plusOne.plan.length}`)}</button>
-                    )}
                   </div>
                 </div>
               </div>
