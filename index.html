@@ -438,7 +438,7 @@
     const { useState, useEffect, useRef, useMemo, Fragment } = React;
 
     // 網頁版本時間：每次改版務必手動更新（不是頁面載入時間，是程式碼最後修改時間）
-    const APP_VERSION = '2026/12/12 21:35';
+    const APP_VERSION = '2026/12/12 21:40';
 
     /* ===================================================================
        共用工具
@@ -7755,7 +7755,9 @@ Build the wall first. Attack second.`)}
     const MonthlyPnlCard = ({ data, cacheStatus }) => {
         const [open, setOpen] = useState(false);
         const [range, setRange] = useState(() => { const v = safeGetStorage(PNL_RANGE_KEY, 'last12'); return PNL_RANGES.includes(v) ? v : 'last12'; });
-        const changeRange = (v) => { setRange(v); safeSetStorage(PNL_RANGE_KEY, v); };
+        const changeRange = (v) => { setRange(v); safeSetStorage(PNL_RANGE_KEY, v); setActiveYm(null); };
+        const tipTouchRef = useRef(false);
+        const [activeYm, setActiveYm] = useState(null);   // 柱狀圖懸停／點選中的月份（手機點一下切換）
         const result = useMemo(() => open ? buildMonthlyPnl(data, range, new Date()) : null, [data, range, open]);
         const fmt = (v) => (v > 0 ? '+' : '') + Math.round(v).toLocaleString();
         const pct = (v) => v == null ? '—' : (v > 0 ? '+' : '') + (v * 100).toFixed(2) + '%';
@@ -7810,16 +7812,30 @@ Build the wall first. Attack second.`)}
                             {tile('最大單月虧損', stats.maxLoss ? fmt(stats.maxLoss.pnl) : '—', stats.maxLoss ? stats.maxLoss.ym : null, stats.maxLoss ? tone(-1) : 'text-slate-400', stats.maxLoss ? glow(-1) : 'none')}
                         </div>
                         <div className="rounded-xl p-3 mb-6 border border-slate-200 dark:border-amber-400/10 bg-gradient-to-b from-slate-50 to-white dark:from-slate-900/70 dark:to-black/50" data-pnl-chart="1">
-                            <div className="relative h-48">
+                            <div className="relative h-56">
+                              <div className="absolute inset-x-0 top-7 bottom-7">{/* 上下各留 1.75rem 給懸停標籤 */}
                                 <div className="absolute left-0 right-0 border-t border-dashed border-slate-300 dark:border-amber-500/40" style={{ top: zeroPct + '%' }}></div>
                                 <div className="absolute inset-0 flex gap-1.5">
                                     {months.map((m, idx) => {
                                         const h = m.status === 'ok' ? Math.abs(m.pnl) / chartSpan * 100 : 0;
                                         const up = m.status === 'ok' && m.pnl >= 0;
                                         return (
-                                            <div key={m.ym} className="relative flex-1 h-full" title={m.ym + (m.status === 'ok' ? '　' + fmt(m.pnl) + '　' + pct(m.ret) : m.status === 'none' ? '　無紀錄' : '　無前期資料')}>
+                                            <div key={m.ym} className="relative flex-1 h-full cursor-pointer"
+                                                 onPointerEnter={(e) => { if (e.pointerType === 'mouse') setActiveYm(m.ym); }}
+                                                 onPointerLeave={(e) => { if (e.pointerType === 'mouse') setActiveYm(a => a === m.ym ? null : a); }}
+                                                 onPointerDown={(e) => { tipTouchRef.current = e.pointerType !== 'mouse'; }}
+                                                 onClick={() => setActiveYm(a => (tipTouchRef.current && a === m.ym) ? null : m.ym)}>
+                                                {m.status === 'ok' && activeYm === m.ym && (
+                                                    <div data-pnl-tip="1" className={'absolute z-20 pointer-events-none whitespace-nowrap px-2 py-0.5 rounded-md text-xs font-mono font-extrabold border shadow-lg ' +
+                                                         (idx === 0 ? 'left-0' : idx === months.length - 1 ? 'right-0' : 'left-1/2 -translate-x-1/2') + ' ' +
+                                                         (up ? 'bg-rose-950/90 border-rose-500/60 text-rose-300' : 'bg-emerald-950/90 border-emerald-500/60 text-emerald-300')}
+                                                         style={up ? { bottom: 'calc(' + (100 - zeroPct + Math.max(1.5, h)) + '% + 6px)' } : { top: 'calc(' + (zeroPct + Math.max(1.5, h)) + '% + 6px)' }}>
+                                                        {pct(m.ret)}
+                                                    </div>
+                                                )}
                                                 {m.status === 'ok' ? (
-                                                    <div className={(up ? 'pnl-bar-up rounded-t-md bg-gradient-to-t from-rose-600 to-rose-400' : 'pnl-bar-down rounded-b-md bg-gradient-to-b from-emerald-600 to-emerald-400') + ' absolute left-0 right-0 hover:brightness-125 transition-[filter]'}
+                                                    <div className={(up ? 'pnl-bar-up rounded-t-md bg-gradient-to-t from-rose-600 to-rose-400' : 'pnl-bar-down rounded-b-md bg-gradient-to-b from-emerald-600 to-emerald-400') + ' absolute left-0 right-0 transition-[filter,opacity] ' +
+                                                                    (activeYm === m.ym ? 'brightness-125' : activeYm ? 'opacity-50' : '')}
                                                          style={{ height: Math.max(1.5, h) + '%', [up ? 'bottom' : 'top']: (up ? 100 - zeroPct : zeroPct) + '%', animationDelay: (idx * 40) + 'ms',
                                                                   boxShadow: up ? '0 0 12px rgba(244,63,94,0.45)' : '0 0 12px rgba(16,185,129,0.4)' }}></div>
                                                 ) : (
@@ -7829,6 +7845,7 @@ Build the wall first. Attack second.`)}
                                         );
                                     })}
                                 </div>
+                              </div>
                             </div>
                             <div className="flex gap-1.5 mt-2">
                                 {months.map(m => (
