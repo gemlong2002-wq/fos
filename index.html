@@ -433,7 +433,7 @@
     const { useState, useEffect, useRef, useMemo, Fragment } = React;
 
     // 網頁版本時間：每次改版務必手動更新（不是頁面載入時間，是程式碼最後修改時間）
-    const APP_VERSION = '2026/12/07 13:55';
+    const APP_VERSION = '2026/12/12 21:15';
 
     /* ===================================================================
        共用工具
@@ -7696,6 +7696,7 @@ Build the wall first. Attack second.`)}
        純函式：不讀全域、不改輸入。 */
     const PNL_RANGES = ['last12', '2025', '2024'];
     const PNL_RANGE_KEY = 'fos_pnl_range';
+    const PNL_RANGE_LABELS = { last12: '近一年', '2025': '2025 年', '2024': '2024 年' };
     // 日期 → 當地午夜 ms；接受 Date、YYYYMMDD、YYYY/MM/DD、YYYY-MM-DD（後面可接時間）；解析失敗 NaN
     function pnlDayTs(v) {
       if (v instanceof Date) return isNaN(v.getTime()) ? NaN : new Date(v.getFullYear(), v.getMonth(), v.getDate()).getTime();
@@ -7763,7 +7764,7 @@ Build the wall first. Attack second.`)}
             <div className="glass-card p-8 rounded-2xl shadow-lg border border-slate-200 dark:border-transparent relative z-10" data-pnl-card="1">
                 <div className="flex flex-wrap justify-between items-center gap-3">
                     <button type="button" onClick={() => setOpen(o => !o)} className="flex-1 flex justify-between items-center text-left gap-3">
-                        <h3 className="text-2xl font-mono text-slate-800 dark:text-amber-600 uppercase tracking-widest font-extrabold">每月損益 Monthly P&amp;L</h3>
+                        <h3 className="text-2xl font-mono text-slate-800 dark:text-amber-600 uppercase tracking-widest font-extrabold">每月損益｜<span data-pnl-title-range="1">{PNL_RANGE_LABELS[range] || '近一年'}</span> <span className="text-base opacity-70">Monthly P&amp;L</span></h3>
                         <span className="font-mono text-lg text-slate-500 dark:text-amber-500">{open ? '▲ 收合' : '▼ 展開'}</span>
                     </button>
                     <select value={range} onChange={(e) => changeRange(e.target.value)} data-pnl-range="1"
