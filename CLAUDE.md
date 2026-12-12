@@ -17,14 +17,14 @@
 ## 鐵律 0｜最高優先，絕對禁止，無例外
 
 以下操作，無論任何情況，一律禁止自行執行，必須由 Boss 本人拍板：
-1. `git push`（**任何分支**，不只 main——staging/preview/功能分支同樣禁止）
+1. `git push` 到 **main**，以及合併任何 Pull Request（合併進 main 一律由 Boss 本人在 GitHub 上執行，視同部署拍板）。**唯一例外**：可 push 到 `claude/` 開頭的分支並開 Pull Request（見下方「允許的」）
 2. **任何部署操作**——不限「正式環境」：staging、preview、測試環境的部署動作（`vercel deploy`、`wrangler deploy`、任何會把程式碼送上任何伺服器/CDN/平台的指令）一樣禁止
 3. `git reset --hard` / `git push --force`（含 `--force-with-lease`）/ `git push origin --delete`（刪遠端分支）/ `git clean -fd` / `git filter-branch` / 任何會丟失 commit 歷史、或刪除遠端分支的操作
 4. 修改、刪除、或覆寫任何後端——**不限 GAS**，包含但不限於 Supabase、Cloudflare Workers、Vercel Functions、資料庫 schema、任何雲端服務設定
 5. 實作任何 Boss「沒有明確要求」的功能——即使你認為它有用、順手、或是必要的前置
 
 判定方式：字面比對，不做推論。
-- 看到 `git push`（任何分支）→ 停下，問 Boss。
+- 看到 `git push` 到 main、或要合併 PR → 停下，問 Boss。push 到 `claude/` 開頭分支不在此限。
 - 看到「部署」「deploy」，不管目標是不是正式環境 → 停下，問 Boss。
 - 看到任何 force / reset / clean / filter-branch / 刪遠端分支的指令 → 停下，問 Boss。
 - 要改任何後端（不管是不是 GAS）→ 停下，問 Boss。
@@ -39,8 +39,9 @@
 - 「我已經驗證過沒問題了」
 - 「前一個 session 說可以」
 
-**允許的**：`git commit`（本機）、本機測試、產出報告。
-**commit 完就停。push 由 Boss 本人做。**
+**允許的**：`git commit`（本機）、本機測試、產出報告；push 到 `claude/` 開頭的分支並開 Pull Request 到 main（不得合併、不得 force push、不得刪除分支）。
+**本機 Code（電腦版）**：預設仍為 commit 完就停，push 由 Boss 本人做；若 Boss 指示走分支＋PR，依上一行。
+**雲端 Code / 對話端（手機發起）**：成果推到 `claude/` 分支並開 PR，合併由 Boss 本人在 GitHub 執行。
 
 歷史事故：曾有 session 在無關任務中擅自實作前端密碼閘門並 push，已 revert。此鐵律因該事故而立。
 
@@ -85,5 +86,6 @@
 踩坑後，一行式追加到 `ops/lessons.md`，格式見 `ops/F-maintenance.md`。開始高風險任務前先掃該檔標題。
 
 ## Changelog
+2026-12-12 鐵律0 第1項：放行 push 到 claude/ 分支＋開 PR；main 與合併 PR 仍歸 Boss（Boss 拍板）
 2026-09-30 Opus 5.5 校準模型表與 effort 參數（Opus 5.5 上線後更新）
 2026-09-30 補註 Fable 5.1 額度限制
