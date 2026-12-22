@@ -447,7 +447,7 @@
     const { useState, useEffect, useRef, useMemo, Fragment } = React;
 
     // 網頁版本時間：每次改版務必手動更新（不是頁面載入時間，是程式碼最後修改時間）
-    const APP_VERSION = '2026/12/22 21:59';
+    const APP_VERSION = '2026/12/22 22:38';
 
     /* ===================================================================
        共用工具
@@ -1130,14 +1130,37 @@
     //       真的送達完成才送下一個，即使debounce邊界仍連續觸發兩次請求，也不會有完成順序顛倒的問題。
     let cashMoatGasSaveTimer = null;
     let cashMoatSaveChain = Promise.resolve();
+    let cashMoatPendingData = null;   // debounce 中、尚未送出的最新一筆
+    /* (3) 關頁補送（2026-12-22 巡檢，Boss 授權）：停止輸入 600ms 內就關頁／切走 App，計時器來不及觸發，
+       後端那筆會漏送（本機已存）。頁面轉為隱藏或卸載時，若還有待送資料，立刻用 sendBeacon 送出
+       （瀏覽器保證關頁後仍會送達；GAS doPost 在第一個請求就執行，不需跟隨轉址）。沿用同一個 action 與通行證。 */
+    function flushCashMoatOnHide() {
+      if (!cashMoatGasSaveTimer || !cashMoatPendingData) return;
+      clearTimeout(cashMoatGasSaveTimer);
+      cashMoatGasSaveTimer = null;
+      const n = normalizeCashMoat(cashMoatPendingData);
+      cashMoatPendingData = null;
+      const body = JSON.stringify({ action: 'saveCashMoat', args: [n.cash, n.targetAmount, 6], token: getAccessToken() });
+      let sent = false;
+      try { sent = !!(navigator.sendBeacon && navigator.sendBeacon(GAS_URL_FOS, new Blob([body], { type: 'text/plain;charset=utf-8' }))); } catch (e) {}
+      if (!sent) {
+        cashMoatSaveChain = cashMoatSaveChain.then(() => gasAPI('saveCashMoat', n.cash, n.targetAmount, 6).catch(() => {})).catch(() => {});
+      }
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushCashMoatOnHide(); });
+      window.addEventListener('pagehide', flushCashMoatOnHide);
+    }
     function saveCashMoat(data) {
       // 本地永遠先寫，不受 GAS 影響（維持原本零延遲的使用者體驗，每次keystroke都同步覆寫，無race條件）
       persistCashMoatLocal(data);
       // 雙寫：debounce + 序列化後才打 GAS，失敗只 log，不 throw、不彈窗、不影響本地已完成的儲存
       // targetAmount 借用既有monthlyDebt參數位置送出去，months固定傳6佔位(這階段還用不到)
       if (cashMoatGasSaveTimer) clearTimeout(cashMoatGasSaveTimer);
+      cashMoatPendingData = data;
       cashMoatGasSaveTimer = setTimeout(() => {
         cashMoatGasSaveTimer = null;
+        cashMoatPendingData = null;
         cashMoatSaveChain = cashMoatSaveChain.then(() => {
           const n = normalizeCashMoat(data);
           return gasAPI('saveCashMoat', n.cash, n.targetAmount, 6).catch(err => {
