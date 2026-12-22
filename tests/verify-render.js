@@ -51,6 +51,36 @@ const json = (route, obj) => route.fulfill({ status: 200, contentType: 'applicat
 const gasId = (name) => { const m = HTML.match(new RegExp(name + "\\s*=\\s*['\"]https://script\\.google\\.com/macros/s/([^/]+)/exec")); return m ? m[1] : null; };
 const ID = { fos: gasId('GAS_URL_FOS'), debt: gasId('GAS_URL_DEBT'), amber: gasId('API_GATEWAY_AMBER') };
 
+const installRoutes = async (page, mocks, calls, blocked) => {
+    await page.route('**/*', async (route) => {
+      const req = route.request(), url = req.url();
+      if (url === ORIGIN || url === ORIGIN + 'index.html') return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: HTML });
+      if (url.startsWith(ORIGIN)) {                                        // manifest、icons 等同站資源：直接讀 repo 檔案
+        const f = path.resolve(__dirname, '..', decodeURIComponent(new URL(url).pathname.slice(1)));
+        if (f.startsWith(path.resolve(__dirname, '..')) && fs.existsSync(f) && fs.statSync(f).isFile()) return route.fulfill({ status: 200, body: fs.readFileSync(f) });
+        return route.fulfill({ status: 404, body: '' });
+      }
+      for (const [re, file] of LIBS) if (re.test(url)) return route.fulfill({ status: 200, contentType: 'text/javascript', body: fs.readFileSync(path.join(NM, file)) });
+      if (/cdn\.tailwindcss\.com/.test(url)) return route.fulfill({ status: 200, contentType: 'text/javascript', body: 'window.tailwind = window.tailwind || {};' });
+      if (/fonts\.(googleapis|gstatic)\.com/.test(url)) return route.fulfill({ status: 200, contentType: 'text/css', body: '' });
+      if (/api\.binance\.us/.test(url)) return json(route, { symbol: 'X', price: '50000', priceChangePercent: '0' });
+      if (/script\.google(usercontent)?\.com/.test(url)) {
+        const q = new URL(url).searchParams.get('action');
+        if (q === 'usQuotes') return json(route, { success: true, quotes: { TSLA: 250.5, QLD: 95.25, SPCX: 33.333 }, sources: {}, time: '2026-12-22 05:00' });
+        if (q === 'etfQuotes') return json(route, { success: true, date: '20261222', quotes: { '0050': 180.5, '00733': 52.3, '00675L': 85.2, '00631L': 120 }, sources: {} });
+        if (q) return json(route, { success: false });                       // ?action=marketIndex 等
+        let body = {}; try { body = JSON.parse(req.postData() || '{}'); } catch (e) {}
+        const action = body.action;
+        if (calls && action) calls.push({ action, args: body.args, payload: body.payload, body });
+        if (url.includes(ID.amber)) return json(route, mocks.amber(action));
+        if (url.includes(ID.debt)) return json(route, debtMock(action));
+        if (url.includes(ID.fos)) return json(route, mocks.fos(action));
+        return json(route, { success: false });
+      }
+      blocked.push(url); return route.abort();
+    });
+};
+
 let fail = 0, count = 0;
 const chk = (n, ok, detail) => { count++; if (!ok) fail++; console.log('   ', n.padEnd(36), ok ? '✓' : '✗ ' + (detail || '')); };
 
@@ -73,32 +103,9 @@ const chk = (n, ok, detail) => { count++; if (!ok) fail++; console.log('   ', n.
     const page = await ctx.newPage();
     page.on('pageerror', e => errors.push(`[${vp.name}] ${e.message}`));
     page.on('console', m => { if (m.type() === 'error' && /Minified React error|Uncaught|is not defined|Cannot read prop/.test(m.text())) errors.push(`[${vp.name}] console: ${m.text().slice(0, 200)}`); });
-    await page.route('**/*', async (route) => {
-      const req = route.request(), url = req.url();
-      if (url === ORIGIN || url === ORIGIN + 'index.html') return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: HTML });
-      if (url.startsWith(ORIGIN)) {                                        // manifest、icons 等同站資源：直接讀 repo 檔案
-        const f = path.resolve(__dirname, '..', decodeURIComponent(new URL(url).pathname.slice(1)));
-        if (f.startsWith(path.resolve(__dirname, '..')) && fs.existsSync(f) && fs.statSync(f).isFile()) return route.fulfill({ status: 200, body: fs.readFileSync(f) });
-        return route.fulfill({ status: 404, body: '' });
-      }
-      for (const [re, file] of LIBS) if (re.test(url)) return route.fulfill({ status: 200, contentType: 'text/javascript', body: fs.readFileSync(path.join(NM, file)) });
-      if (/cdn\.tailwindcss\.com/.test(url)) return route.fulfill({ status: 200, contentType: 'text/javascript', body: 'window.tailwind = window.tailwind || {};' });
-      if (/fonts\.(googleapis|gstatic)\.com/.test(url)) return route.fulfill({ status: 200, contentType: 'text/css', body: '' });
-      if (/api\.binance\.us/.test(url)) return json(route, { symbol: 'X', price: '50000', priceChangePercent: '0' });
-      if (/script\.google(usercontent)?\.com/.test(url)) {
-        const q = new URL(url).searchParams.get('action');
-        if (q === 'usQuotes') return json(route, { success: true, quotes: { TSLA: 250.5, QLD: 95.25, SPCX: 33.333 }, sources: {}, time: '2026-12-22 05:00' });
-        if (q === 'etfQuotes') return json(route, { success: true, date: '20261222', quotes: { '0050': 180.5, '00733': 52.3, '00675L': 85.2, '00631L': 120 }, sources: {} });
-        if (q) return json(route, { success: false });                       // ?action=marketIndex 等
-        let body = {}; try { body = JSON.parse(req.postData() || '{}'); } catch (e) {}
-        const action = body.action;
-        if (url.includes(ID.amber)) return json(route, amberMock(action));
-        if (url.includes(ID.debt)) return json(route, debtMock(action));
-        if (url.includes(ID.fos)) return json(route, fosMock(action));
-        return json(route, { success: false });
-      }
-      blocked.push(url); return route.abort();
-    });
+    await installRoutes(page, { fos: fosMock, amber: amberMock }, null, blocked);
+    // 一般流程不測自動記錄：先標記今天已嘗試，避免 CI 剛好在平日 14:00 後執行時觸發
+    await page.addInitScript(() => { const d = new Date(); try { localStorage.setItem('fos_auto_record_date', d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0')); } catch (e) {} });
 
     console.log(`【${vp.name} ${vp.width}px】`);
     await page.goto(ORIGIN, { waitUntil: 'domcontentloaded' });
@@ -166,6 +173,47 @@ const chk = (n, ok, detail) => { count++; if (!ok) fail++; console.log('   ', n.
       await page.keyboard.press('Escape'); await page.waitForTimeout(300);
     }
     await ctx.close();
+  }
+
+  /* 每日自動記錄（2026-12-22 方案 A）：時鐘固定在台北時間週二 14:30，股數預先存在本機。
+     ① 今天沒紀錄 → 自動 INJECT A+B 再寫一筆 ASSET（note「自動記錄」）
+     ② ASSET 今天已有紀錄 → 不寫 */
+  const runAuto = async (label, rows) => {
+    const calls = [];
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, timezoneId: 'Asia/Taipei' });
+    const page = await ctx.newPage();
+    page.on('pageerror', e => errors.push(`[自動記錄${label}] ${e.message}`));
+    await page.clock.setFixedTime(new Date('2026-12-22T14:30:00+08:00'));
+    await page.addInitScript(() => { try {
+      localStorage.setItem('fos_qty_0050', '1000'); localStorage.setItem('fos_qty_tsla', '10'); localStorage.setItem('fos_qty_btc', '0.1');
+      localStorage.setItem('fos_usdRate', '32');
+    } catch (e) {} });
+    const fosM = (a) => (/^save/.test(a) ? { success: true } : fosMock(a));
+    const amberM = (a) => (a === 'getDashboardData' ? rows : a === 'addEntry' ? { status: 'success', newRowIndex: 999 } : { status: 'mock-none' });
+    await installRoutes(page, { fos: fosM, amber: amberM }, calls, blocked);
+    await page.goto(ORIGIN, { waitUntil: 'domcontentloaded' });
+    const pw = page.locator('input[type="password"]').first();
+    await pw.waitFor({ timeout: 30000 }).catch(() => {});
+    if (await pw.count() > 0) { await pw.fill('render-test'); await pw.press('Enter'); }
+    await page.waitForSelector('[data-pnl-card]', { timeout: 30000 }).catch(() => {});
+    if (rows === assetRows) await page.waitForSelector('[data-auto-record]', { state: 'attached', timeout: 25000 }).catch(() => {});
+    else await page.waitForTimeout(12000);
+    const msg = await page.locator('[data-auto-record]').first().textContent().catch(() => null);
+    await ctx.close();
+    return { calls, msg };
+  };
+  console.log('【每日自動記錄】');
+  {
+    const r = await runAuto('①', assetRows);
+    const add = r.calls.filter(c => c.action === 'addEntry');
+    const p = add[0] && (add[0].payload || (add[0].args && add[0].args[0]) || add[0].body) || {};
+    chk('平日 14:30 自動 INJECT A+B', r.calls.some(c => c.action === 'saveFOSData') && r.calls.some(c => c.action === 'saveFOSDataB'), r.calls.map(c => c.action).join(','));
+    chk('自動寫入 ASSET 一筆（僅一筆）', add.length === 1, 'addEntry ×' + add.length);
+    chk('寫入內容：日期今天、台股 180,500、備註自動記錄', String(JSON.stringify(p)).includes('20261222') && String(JSON.stringify(p)).includes('180500') && String(JSON.stringify(p)).includes('自動記錄'), JSON.stringify(p).slice(0, 160));
+    chk('畫面顯示「已自動記錄」', /已自動記錄/.test(r.msg || ''), JSON.stringify(r.msg));
+    const rows2 = assetRows.concat([{ _rowIndex: 900, 日期: '2026/12/22', 台股: 1, 美股: 1, 加密貨幣: 1, 總資產: 3, 備註: '' }]);
+    const r2 = await runAuto('②', rows2);
+    chk('ASSET 今天已有紀錄 → 不自動寫', !r2.calls.some(c => c.action === 'addEntry' || c.action === 'saveFOSData'), r2.calls.map(c => c.action).join(','));
   }
   await browser.close();
 
