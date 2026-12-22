@@ -447,7 +447,7 @@
     const { useState, useEffect, useRef, useMemo, Fragment } = React;
 
     // 網頁版本時間：每次改版務必手動更新（不是頁面載入時間，是程式碼最後修改時間）
-    const APP_VERSION = '2026/12/22 10:55';
+    const APP_VERSION = '2026/12/22 11:15';
 
     /* ===================================================================
        共用工具
@@ -1713,6 +1713,38 @@
     /* 算式輸入欄：打字中只存在自己的 local state（不寫 formData／localStorage、不觸發計算）；
        Enter 或 blur 時共用 commit：合法 → 寫回欄位並經 onCommit 走原本的寫入路徑；不合法 → 標紅、保留原文。
        外部改了 value（例如讀入存檔回填）→ local state 跟著同步。 */
+    /* 2026-12-22 持股張數 → 自動市值。張數存本機（fos_shares_*），1 張 = 1000 股，可輸入小數（零股）。
+       純函式：張數欄留空＝該欄維持手動輸入（回 null）；有張數但缺現價＝無法計算（missing 標出缺哪檔）。
+       P1＝00675L 張數×現價＋00631L 張數×現價＋其他正二金額；三格全空＝P1 維持手動。 */
+    const SHARE_KEYS = { s0050: 'fos_shares_0050', s00733: 'fos_shares_00733', s00675L: 'fos_shares_00675L', s00631L: 'fos_shares_00631L', p1Other: 'fos_p1_other' };
+    const computeShareValues = (sh, px) => {
+      const num = (v) => { const s = String(v == null ? '' : v).trim(); if (s === '') return null; const n = Number(s); return Number.isFinite(n) && n >= 0 ? n : NaN; };
+      const price = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : null; };
+      const lot = (shares, p) => Math.round(shares * 1000 * p);
+      const out = { c0050: null, c00733: null, p1Total: null, missing: [] };
+      [['s0050', 'c0050', 'price0050', '0050'], ['s00733', 'c00733', 'price00733', '00733']].forEach(([sk, ck, pk, tk]) => {
+        const s = num(sh && sh[sk]); if (s === null) return;
+        const p = price(px && px[pk]);
+        if (Number.isNaN(s)) { out.missing.push(tk + ' 張數格式錯誤'); return; }
+        if (p == null) { out.missing.push(tk + ' 現價'); return; }
+        out[ck] = lot(s, p);
+      });
+      const a = num(sh && sh.s00675L), b = num(sh && sh.s00631L), o = num(sh && sh.p1Other);
+      if (a !== null || b !== null || o !== null) {
+        let total = 0, ok = true;
+        [[a, 'price00675L', '00675L'], [b, 'price00631L', '00631L']].forEach(([s, pk, tk]) => {
+          if (s === null) return;
+          if (Number.isNaN(s)) { ok = false; out.missing.push(tk + ' 張數格式錯誤'); return; }
+          const p = price(px && px[pk]);
+          if (p == null) { ok = false; out.missing.push(tk + ' 現價'); return; }
+          total += lot(s, p);
+        });
+        if (o !== null) { if (Number.isNaN(o)) { ok = false; out.missing.push('其他正二金額格式錯誤'); } else total += Math.round(o); }
+        if (ok) out.p1Total = total;
+      }
+      return out;
+    };
+
     const ExprNumberInput = ({ name, value, onCommit, onEnter, inputRef, className, placeholder }) => {
       const ext = value == null ? '' : String(value);
       const [text, setText] = React.useState(ext);
@@ -2031,6 +2063,31 @@
           .finally(() => setIsFetchingQuotes(false));
       };
       useEffect(() => { fetchEtfQuotes(); }, []);
+
+      /* 持股張數 → 自動市值（2026-12-22）。有填張數的欄位，市值一律由「張數 × 現價」決定：
+         張數、現價或表單值（含後端最新存檔套用回來的值）一變就重算覆寫，存回同一組 localStorage。
+         刻意不更新 FORM_EDITED_AT_KEY：自動重算不算「本機手動輸入」，不觸發「未存檔」黃色提示。 */
+      const [shareInputs, setShareInputs] = useState(() => {
+        const o = {}; Object.keys(SHARE_KEYS).forEach(k => { o[k] = safeGetStorage(SHARE_KEYS[k], ''); }); return o;
+      });
+      const handleShareChange = (e) => {
+        const { name, value } = e.target;
+        if (!SHARE_KEYS[name]) return;
+        safeSetStorage(SHARE_KEYS[name], value);
+        setShareInputs(prev => ({ ...prev, [name]: value }));
+      };
+      const shareCalc = computeShareValues(shareInputs, p1CalcInputs);
+      useEffect(() => {
+        const v = computeShareValues(shareInputs, p1CalcInputs);
+        setFormData(p => {
+          let changed = false; const n = { ...p };
+          [['c0050', 'fos_c0050'], ['c00733', 'fos_c00733'], ['p1Total', 'fos_p1_total']].forEach(([k, key]) => {
+            if (v[k] == null || String(v[k]) === String(p[k])) return;
+            n[k] = String(v[k]); safeSetStorage(key, n[k]); changed = true;
+          });
+          return changed ? n : p;
+        });
+      }, [shareInputs, p1CalcInputs.price0050, p1CalcInputs.price00733, p1CalcInputs.price00675L, p1CalcInputs.price00631L, formData.c0050, formData.c00733, formData.p1Total]);
 
       const [liveCrypto, setLiveCrypto] = useState({ BTC: 0, ETH: 0 });
 
@@ -4184,16 +4241,55 @@
                           避免打亂既有欄位的跳格順序索引；預設4（代表4%），供之後 ERG 質押利息月額使用 */}
                       <div><label className="block text-sm font-bold mb-1.5 text-slate-500 uppercase tracking-wider">{t('質押年利率 %', 'PLEDGE RATE %')}</label><input type="number" inputMode="decimal" step="0.01" name="pledgeRate" value={formData.pledgeRate} onChange={handleInputChange} className="w-full tech-input font-mono" placeholder="4" /></div>
                       <div className="grid grid-cols-2 gap-4">
-                        <div><label className="block text-sm font-bold mb-1.5 text-slate-500 uppercase tracking-wider">C 0050</label><input type="number" inputMode="decimal" name="c0050" value={formData.c0050} onChange={handleInputChange} onKeyDown={handleEnterJump(aInputRefs, 1)} ref={el => aInputRefs.current[1] = el} className="w-full tech-input font-mono" placeholder="0" /></div>
-                        <div><label className="block text-sm font-bold mb-1.5 text-slate-500 uppercase tracking-wider">C 00733</label><input type="number" inputMode="decimal" name="c00733" value={formData.c00733} onChange={handleInputChange} onKeyDown={handleEnterJump(aInputRefs, 2)} ref={el => aInputRefs.current[2] = el} className="w-full tech-input font-mono" placeholder="0" /></div>
+                        <div>
+                          <label className="block text-sm font-bold mb-1.5 text-slate-500 uppercase tracking-wider">C 0050</label>
+                          <input type="number" inputMode="decimal" name="s0050" value={shareInputs.s0050} onChange={handleShareChange}
+                                 {...(String(shareInputs.s0050).trim() !== '' ? { onKeyDown: handleEnterJump(aInputRefs, 1), ref: el => aInputRefs.current[1] = el } : {})}
+                                 className="w-full tech-input font-mono text-sm mb-1.5" placeholder={t('張數', 'Lots')} />
+                          {String(shareInputs.s0050).trim() !== '' ? (
+                            <div className="rounded-lg px-3 py-2 bg-sky-50 dark:bg-sky-500/10 border border-sky-200 dark:border-sky-500/30" data-share-auto="0050">
+                              <div className="font-mono font-bold text-slate-800 dark:text-slate-100">{shareCalc.c0050 != null ? formatNumber(shareCalc.c0050) : '—'}</div>
+                              <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{shareCalc.c0050 != null ? t(`${shareInputs.s0050} 張 × ${p1CalcInputs.price0050}`, `${shareInputs.s0050} lots × ${p1CalcInputs.price0050}`) : t('缺現價：到 P1 計算卡按 🔄 或手動填現價', 'Price missing: refresh in the P1 card or enter it')}</div>
+                            </div>
+                          ) : (
+                            <input type="number" inputMode="decimal" name="c0050" value={formData.c0050} onChange={handleInputChange} onKeyDown={handleEnterJump(aInputRefs, 1)} ref={el => aInputRefs.current[1] = el} className="w-full tech-input font-mono" placeholder="0" />
+                          )}
+                        </div>
+                        <div>
+                          <label className="block text-sm font-bold mb-1.5 text-slate-500 uppercase tracking-wider">C 00733</label>
+                          <input type="number" inputMode="decimal" name="s00733" value={shareInputs.s00733} onChange={handleShareChange}
+                                 {...(String(shareInputs.s00733).trim() !== '' ? { onKeyDown: handleEnterJump(aInputRefs, 2), ref: el => aInputRefs.current[2] = el } : {})}
+                                 className="w-full tech-input font-mono text-sm mb-1.5" placeholder={t('張數', 'Lots')} />
+                          {String(shareInputs.s00733).trim() !== '' ? (
+                            <div className="rounded-lg px-3 py-2 bg-sky-50 dark:bg-sky-500/10 border border-sky-200 dark:border-sky-500/30" data-share-auto="00733">
+                              <div className="font-mono font-bold text-slate-800 dark:text-slate-100">{shareCalc.c00733 != null ? formatNumber(shareCalc.c00733) : '—'}</div>
+                              <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{shareCalc.c00733 != null ? t(`${shareInputs.s00733} 張 × ${p1CalcInputs.price00733}`, `${shareInputs.s00733} lots × ${p1CalcInputs.price00733}`) : t('缺現價：到 P1 計算卡按 🔄 或手動填現價', 'Price missing: refresh in the P1 card or enter it')}</div>
+                            </div>
+                          ) : (
+                            <input type="number" inputMode="decimal" name="c00733" value={formData.c00733} onChange={handleInputChange} onKeyDown={handleEnterJump(aInputRefs, 2)} ref={el => aInputRefs.current[2] = el} className="w-full tech-input font-mono" placeholder="0" />
+                          )}
+                        </div>
                       </div>
+                      <p className="text-xs leading-snug text-slate-400 -mt-2">{t(`上方填張數就自動算市值，留空則照舊手動填市值（1 張＝1000 股，可填小數）。現價日期 ${p1CalcInputs.priceDate || '—'}；張數只存在這台裝置。`, `Enter lots to auto-value (1 lot = 1000 shares). Price date ${p1CalcInputs.priceDate || '—'}; lots are stored on this device only.`)}</p>
 
                       <div className="pt-2 border-t border-slate-200 dark:border-slate-700">
                         <label className="block text-sm font-black mb-3 text-violet-500 dark:text-violet-400 uppercase tracking-widest flex items-center gap-2"><span className="w-2 h-2 rounded-full bg-violet-500"></span> P1 TACTICAL POOL</label>
                         <div>
                           <div>
                             <label className="block text-sm font-bold mb-1 text-slate-500 uppercase tracking-wider">{t('P1 總市值（正二合計）', 'P1 TOTAL VALUE (2x COMBINED)')}</label>
+                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mb-2">
+                              <label className="block "><span className="block text-[11px] font-bold text-slate-400 mb-0.5">00675L 張數</span><input type="number" inputMode="decimal" name="s00675L" value={shareInputs.s00675L} onChange={handleShareChange} className="w-full tech-input font-mono text-sm" placeholder={t('00675L 張', '00675L lots')} /></label>
+                              <label className="block "><span className="block text-[11px] font-bold text-slate-400 mb-0.5">00631L 張數</span><input type="number" inputMode="decimal" name="s00631L" value={shareInputs.s00631L} onChange={handleShareChange} className="w-full tech-input font-mono text-sm" placeholder={t('00631L 張', '00631L lots')} /></label>
+                              <label className="block col-span-2 sm:col-span-1"><span className="block text-[11px] font-bold text-slate-400 mb-0.5">其他正二金額</span><input type="number" inputMode="decimal" name="p1Other" value={shareInputs.p1Other} onChange={handleShareChange} className="w-full tech-input font-mono text-sm" placeholder={t('其他正二金額（元）', 'Other 2x (TWD)')} /></label>
+                            </div>
+                            {[shareInputs.s00675L, shareInputs.s00631L, shareInputs.p1Other].some(v => String(v).trim() !== '') ? (
+                              <div className="rounded-lg px-3 py-2 bg-violet-50 dark:bg-violet-500/10 border border-violet-200 dark:border-violet-500/30" data-share-auto="p1">
+                                <div className="font-mono font-bold text-lg text-slate-800 dark:text-slate-100">{shareCalc.p1Total != null ? formatNumber(shareCalc.p1Total) : '—'}</div>
+                                <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{shareCalc.p1Total != null ? t('＝00675L＋00631L（張數×現價）＋其他正二金額；三格全空則改回手動填總市值', '= 00675L + 00631L (lots × price) + other 2x; clear all three to enter manually') : t('缺：', 'Missing: ') + shareCalc.missing.filter(m => /00675L|00631L|其他/.test(m)).join('、')}</div>
+                              </div>
+                            ) : (
                             <ExprNumberInput name="p1Total" value={formData.p1Total} onCommit={handleInputChange} onEnter={handleEnterJump(aInputRefs, 3)} inputRef={el => aInputRefs.current[3] = el} className="w-full tech-input font-mono text-lg py-2 focus:border-violet-400 focus:shadow-[0_0_0_4px_rgba(139,92,246,0.15)] dark:focus:shadow-[0_0_0_4px_rgba(139,92,246,0.25)]" placeholder="0" />
+                            )}
                           </div>
                         </div>
                       </div>
