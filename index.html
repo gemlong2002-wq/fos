@@ -447,7 +447,7 @@
     const { useState, useEffect, useRef, useMemo, Fragment } = React;
 
     // 網頁版本時間：每次改版務必手動更新（不是頁面載入時間，是程式碼最後修改時間）
-    const APP_VERSION = '2026/12/22 12:29';
+    const APP_VERSION = '2026/12/22 12:44';
 
     /* ===================================================================
        共用工具
@@ -4030,26 +4030,40 @@
                   const usSum = (parseFloat(formDataB.tsla) || 0) + (parseFloat(formDataB.qld) || 0) + (parseFloat(formDataB.spcx) || 0);
                   const cryptoTwd = (parseFloat(formDataB.btc) || 0) + (parseFloat(formDataB.eth) || 0);
                   const row = (k, v, strong) => (<div className="flex justify-between gap-4 py-1.5 border-b border-slate-700/60 last:border-0"><span className="text-slate-400">{k}</span><span className={`font-mono ${strong ? 'text-amber-300 font-bold' : 'text-slate-100'}`}>{v}</span></div>);
+                  const qv = (q, px, mul) => { const a = parseFloat(q), b = parseFloat(px); return Number.isFinite(a) && Number.isFinite(b) && b > 0 ? 'NT$ ' + fmt(a * b * (mul || 1)) : '—'; };
+                  const fx = parseFloat(formDataB.usdRate) || 0;
+                  /* 可改數量的列：直接改本機股數（與 A／B 輸入區同一份 fos_qty_*），市值即時重算 */
+                  const qtyRow = (k, name, value, onChange, v, unit) => (
+                    <div className="grid grid-cols-[4.5rem_1fr_7.5rem] items-center gap-2 py-1.5 border-b border-slate-700/60 last:border-0">
+                      <span className="text-slate-400 text-sm">{k}</span>
+                      <div className="flex items-center gap-1 min-w-0"><input type="number" inputMode="decimal" name={name} value={value} onChange={onChange} data-daily-qty={name} className="w-full min-w-0 rounded-lg bg-slate-800 border border-slate-600 px-2 py-1.5 font-mono text-sm text-slate-100 focus:border-amber-400 outline-none" placeholder="—" /><span className="text-xs text-slate-500 shrink-0">{unit}</span></div>
+                      <span className="font-mono text-sm text-slate-100 text-right">{v}</span>
+                    </div>);
                   return (
                     <div className="fixed inset-0 z-[10000] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4" data-daily-confirm="inject">
                       <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-amber-500/40 bg-slate-900 shadow-2xl p-6 text-base">
                         <div className="text-xs font-mono tracking-widest text-amber-500 mb-1">每日紀錄 1 / 2</div>
                         <h3 className="text-xl font-bold text-slate-100 mb-4">確認 INJECT A+B</h3>
-                        <div className="text-sm mb-1 text-slate-500">A 帳戶</div>
-                        {row('0050', 'NT$ ' + fmt(c0050))}
-                        {row('00733', 'NT$ ' + fmt(c00733))}
-                        {row('P1（正二）', 'NT$ ' + fmt(P1))}
+                        <div className="text-sm mb-1 text-slate-500">A 帳戶（數量可直接改）</div>
+                        {qtyRow('0050', 's0050', shareInputs.s0050, handleShareChange, 'NT$ ' + fmt(c0050), '股')}
+                        {qtyRow('00733', 's00733', shareInputs.s00733, handleShareChange, 'NT$ ' + fmt(c00733), '股')}
+                        {qtyRow('00675L', 's00675L', shareInputs.s00675L, handleShareChange, qv(shareInputs.s00675L, p1CalcInputs.price00675L), '股')}
+                        {qtyRow('00631L', 's00631L', shareInputs.s00631L, handleShareChange, qv(shareInputs.s00631L, p1CalcInputs.price00631L), '股')}
+                        {qtyRow('其他正二', 'p1Other', shareInputs.p1Other, handleShareChange, String(shareInputs.p1Other || '').trim() ? 'NT$ ' + fmt(shareInputs.p1Other) : '—', '元')}
+                        {row('P1（正二）合計', 'NT$ ' + fmt(P1))}
                         {row('質押借款 L', 'NT$ ' + fmt(L))}
                         {row('維持率 MR', nominalMRRaw > 0 ? nominalMR + '%' : '—', true)}
-                        <div className="text-sm mt-4 mb-1 text-slate-500">B 帳戶</div>
-                        {row('TSLA', 'US$ ' + usd(formDataB.tsla))}
-                        {row('QLD', 'US$ ' + usd(formDataB.qld))}
-                        {row('SPCX', 'US$ ' + usd(formDataB.spcx))}
+                        <div className="text-sm mt-4 mb-1 text-slate-500">B 帳戶（數量可直接改）</div>
+                        {qtyRow('TSLA', 'qTsla', bQty.qTsla, handleBQtyChange, 'US$ ' + usd(formDataB.tsla), '股')}
+                        {qtyRow('QLD', 'qQld', bQty.qQld, handleBQtyChange, 'US$ ' + usd(formDataB.qld), '股')}
+                        {qtyRow('SPCX', 'qSpcx', bQty.qSpcx, handleBQtyChange, 'US$ ' + usd(formDataB.spcx), '股')}
+                        {qtyRow('BTC', 'qBtc', bQty.qBtc, handleBQtyChange, qv(bQty.qBtc, liveCrypto.BTC, fx), '枚')}
+                        {qtyRow('ETH', 'qEth', bQty.qEth, handleBQtyChange, qv(bQty.qEth, liveCrypto.ETH, fx), '枚')}
                         {row('美股合計', 'US$ ' + usd(usSum), true)}
                         {row('加密貨幣', 'NT$ ' + fmt(cryptoTwd), true)}
                         {!dailyPricesReady && <div className="mt-4 text-sm text-sky-300" data-daily-loading>抓價中…價格到齊後才能按確定{(shareCalc.missing.length || bCalc.missing.length) ? `（缺：${shareCalc.missing.concat(bCalc.missing).join('、')}）` : ''}</div>}
                         {dailyErr && <div className="mt-4 text-sm text-rose-300">{dailyErr}</div>}
-                        <div className="mt-6 flex gap-3">
+                        <div className="sticky -bottom-6 -mx-6 -mb-6 mt-6 px-6 py-4 bg-slate-900 border-t border-slate-700/60 flex gap-3">
                           <button type="button" onClick={skipDailyConfirm} className="flex-1 py-3 rounded-xl border border-slate-600 text-slate-300 font-bold">今天不記</button>
                           <button type="button" data-daily-ok onClick={confirmDailyInject} disabled={!dailyPricesReady || isInjecting || writeLocked} className="flex-[2] py-3 rounded-xl bg-amber-500 text-slate-950 font-extrabold disabled:opacity-40">{isInjecting ? '寫入中…' : '確定 INJECT'}</button>
                         </div>

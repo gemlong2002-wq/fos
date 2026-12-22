@@ -204,7 +204,14 @@ const chk = (n, ok, detail) => { count++; if (!ok) fail++; console.log('   ', n.
       seen.commitBeforeOk = calls.some(c => c.action === 'saveFOSData' || c.action === 'addEntry');
       const ok1 = page.locator('[data-daily-confirm="inject"] [data-daily-ok]');
       await page.waitForFunction(() => { const b = document.querySelector('[data-daily-confirm="inject"] [data-daily-ok]'); return b && !b.disabled; }, null, { timeout: 15000 }).catch(() => {});
+      // 卡片裡改 0050 股數 1000 → 2000，市值應即時變 361,000，之後寫入也用新值
+      const q0050 = page.locator('[data-daily-confirm="inject"] [data-daily-qty="s0050"]');
+      seen.qtyEditable = await q0050.count() > 0;
+      if (seen.qtyEditable) { await q0050.fill('2000'); await page.waitForTimeout(800); }
+      seen.cardText = await page.locator('[data-daily-confirm="inject"]').innerText().catch(() => '');
+      await page.waitForFunction(() => { const b = document.querySelector('[data-daily-confirm="inject"] [data-daily-ok]'); return b && !b.disabled; }, null, { timeout: 15000 }).catch(() => {});
       if (process.env.SHOT_DIR) await page.screenshot({ path: path.join(process.env.SHOT_DIR, 'daily-1.png') }).catch(() => {});
+      if (process.env.DEBUG_DAILY) console.log('DEBUG btn', await page.evaluate(() => { const b = document.querySelector('[data-daily-confirm="inject"] [data-daily-ok]'); const l = document.querySelector('[data-daily-loading]'); return { disabled: b && b.disabled, text: b && b.innerText, loading: l && l.innerText }; }));
       if (await ok1.count()) await ok1.click().catch(() => {});
       await page.waitForSelector('[data-daily-confirm="commit"]', { timeout: 15000 }).catch(() => {});
       seen.commit = await page.locator('[data-daily-confirm="commit"]').count() > 0;
@@ -230,7 +237,8 @@ const chk = (n, ok, detail) => { count++; if (!ok) fail++; console.log('   ', n.
     chk('平日 14:30 跳出卡片①（未按前不寫入）', r.seen.inject && !r.seen.commitBeforeOk);
     chk('按確定 → INJECT A+B → 跳卡片②（未按前不寫 ASSET）', r.calls.some(c => c.action === 'saveFOSData') && r.calls.some(c => c.action === 'saveFOSDataB') && r.seen.commit && !r.seen.addBeforeCommitOk, r.calls.map(c => c.action).join(','));
     chk('按確定 → 寫入 ASSET 一筆（僅一筆）', add.length === 1, 'addEntry ×' + add.length);
-    chk('寫入內容：日期今天、台股 180,500', String(JSON.stringify(p)).includes('20261222') && String(JSON.stringify(p)).includes('180500'), JSON.stringify(p).slice(0, 160));
+    chk('卡片①可改股數，市值即時重算', r.seen.qtyEditable && /361,000/.test(r.seen.cardText || ''), JSON.stringify((r.seen.cardText || '').slice(0, 80)));
+    chk('寫入內容：日期今天、台股用改後股數 361,000', String(JSON.stringify(p)).includes('20261222') && String(JSON.stringify(p)).includes('361000'), JSON.stringify(p).slice(0, 160));
     chk('完成後卡片關閉、顯示「已記錄」', r.cardsLeft === 0 && /已記錄/.test(r.msg || ''), JSON.stringify(r.msg) + ' cards ' + r.cardsLeft);
     const rows2 = assetRows.concat([{ _rowIndex: 900, 日期: '2026/12/22', 台股: 1, 美股: 1, 加密貨幣: 1, 總資產: 3, 備註: '' }]);
     const r2 = await runAuto('②', rows2);
