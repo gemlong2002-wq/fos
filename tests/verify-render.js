@@ -60,6 +60,7 @@ const installRoutes = async (page, mocks, calls, blocked) => {
         if (f.startsWith(path.resolve(__dirname, '..')) && fs.existsSync(f) && fs.statSync(f).isFile()) return route.fulfill({ status: 200, body: fs.readFileSync(f) });
         return route.fulfill({ status: 404, body: '' });
       }
+      if (/babel-standalone/.test(url)) babelHits++;
       for (const [re, file] of LIBS) if (re.test(url)) return route.fulfill({ status: 200, contentType: 'text/javascript', body: fs.readFileSync(path.join(NM, file)) });
       if (/cdn\.tailwindcss\.com/.test(url)) return route.fulfill({ status: 200, contentType: 'text/javascript', body: 'window.tailwind = window.tailwind || {};' });
       if (/fonts\.(googleapis|gstatic)\.com/.test(url)) return route.fulfill({ status: 200, contentType: 'text/css', body: '' });
@@ -82,7 +83,7 @@ const installRoutes = async (page, mocks, calls, blocked) => {
     });
 };
 
-let fail = 0, count = 0;
+let fail = 0, count = 0, babelHits = 0;   // babelHits：瀏覽器有沒有去下載 Babel（有預先編譯檔就不該下載）
 const chk = (n, ok, detail) => { count++; if (!ok) fail++; console.log('   ', n.padEnd(36), ok ? '✓' : '✗ ' + (detail || '')); };
 
 (async () => {
@@ -342,6 +343,8 @@ const chk = (n, ok, detail) => { count++; if (!ok) fail++; console.log('   ', n.
   }
   await browser.close();
 
+  console.log('【預先編譯】');
+  chk('全新瀏覽器開頁直接用 app.compiled.js，沒有下載 Babel', babelHits === 0, 'Babel 被下載 ' + babelHits + ' 次');
   console.log('【錯誤彙整】');
   chk('沒有未攔截例外或 React 錯誤', errors.length === 0, '\n      ' + errors.slice(0, 8).join('\n      '));
   if (blocked.length) console.log('    （已中止的未列名對外請求：' + [...new Set(blocked.map(u => new URL(u).host))].join(', ') + '）');
