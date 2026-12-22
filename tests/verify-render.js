@@ -104,8 +104,8 @@ const chk = (n, ok, detail) => { count++; if (!ok) fail++; console.log('   ', n.
     page.on('pageerror', e => errors.push(`[${vp.name}] ${e.message}`));
     page.on('console', m => { if (m.type() === 'error' && /Minified React error|Uncaught|is not defined|Cannot read prop/.test(m.text())) errors.push(`[${vp.name}] console: ${m.text().slice(0, 200)}`); });
     await installRoutes(page, { fos: fosMock, amber: amberMock }, null, blocked);
-    // 一般流程不測自動記錄：先標記今天已嘗試，避免 CI 剛好在平日 14:00 後執行時觸發
-    await page.addInitScript(() => { const d = new Date(); try { localStorage.setItem('fos_auto_record_date', d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0')); } catch (e) {} });
+    // 一般流程不測每日確認卡片：先標記今天略過，避免 CI 剛好在平日 14:00 後執行時跳卡片擋住畫面
+    await page.addInitScript(() => { const d = new Date(); try { localStorage.setItem('fos_daily_confirm_skip', d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0')); } catch (e) {} });
 
     console.log(`【${vp.name} ${vp.width}px】`);
     await page.goto(ORIGIN, { waitUntil: 'domcontentloaded' });
@@ -175,9 +175,9 @@ const chk = (n, ok, detail) => { count++; if (!ok) fail++; console.log('   ', n.
     await ctx.close();
   }
 
-  /* 每日自動記錄（2026-12-22 方案 A）：時鐘固定在台北時間週二 14:30，股數預先存在本機。
-     ① 今天沒紀錄 → 自動 INJECT A+B 再寫一筆 ASSET（note「自動記錄」）
-     ② ASSET 今天已有紀錄 → 不寫 */
+  /* 每日確認卡片（2026-12-22）：時鐘固定在台北時間週二 14:30，股數預先存在本機。
+     ① 今天沒紀錄 → 卡片①按確定 INJECT A+B → 卡片②按確定寫一筆 ASSET
+     ② ASSET 今天已有紀錄 → 不跳卡片、不寫 */
   const runAuto = async (label, rows) => {
     const calls = [];
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, timezoneId: 'Asia/Taipei' });
@@ -192,28 +192,49 @@ const chk = (n, ok, detail) => { count++; if (!ok) fail++; console.log('   ', n.
     const amberM = (a) => (a === 'getDashboardData' ? rows : a === 'addEntry' ? { status: 'success', newRowIndex: 999 } : { status: 'mock-none' });
     await installRoutes(page, { fos: fosM, amber: amberM }, calls, blocked);
     await page.goto(ORIGIN, { waitUntil: 'domcontentloaded' });
+    if (process.env.SHOT_CSS) await page.addStyleTag({ content: fs.readFileSync(process.env.SHOT_CSS, 'utf8') }).catch(() => {});   // 本機截圖用：補上 Tailwind 樣式
     const pw = page.locator('input[type="password"]').first();
     await pw.waitFor({ timeout: 30000 }).catch(() => {});
     if (await pw.count() > 0) { await pw.fill('render-test'); await pw.press('Enter'); }
     await page.waitForSelector('[data-pnl-card]', { timeout: 30000 }).catch(() => {});
-    if (rows === assetRows) await page.waitForSelector('[data-auto-record]', { state: 'attached', timeout: 25000 }).catch(() => {});
-    else await page.waitForTimeout(12000);
+    const seen = { inject: false, commitBeforeOk: false, commit: false };
+    if (rows === assetRows) {
+      await page.waitForSelector('[data-daily-confirm="inject"]', { timeout: 25000 }).catch(() => {});
+      seen.inject = await page.locator('[data-daily-confirm="inject"]').count() > 0;
+      seen.commitBeforeOk = calls.some(c => c.action === 'saveFOSData' || c.action === 'addEntry');
+      const ok1 = page.locator('[data-daily-confirm="inject"] [data-daily-ok]');
+      await page.waitForFunction(() => { const b = document.querySelector('[data-daily-confirm="inject"] [data-daily-ok]'); return b && !b.disabled; }, null, { timeout: 15000 }).catch(() => {});
+      if (process.env.SHOT_DIR) await page.screenshot({ path: path.join(process.env.SHOT_DIR, 'daily-1.png') }).catch(() => {});
+      if (await ok1.count()) await ok1.click().catch(() => {});
+      await page.waitForSelector('[data-daily-confirm="commit"]', { timeout: 15000 }).catch(() => {});
+      seen.commit = await page.locator('[data-daily-confirm="commit"]').count() > 0;
+      seen.addBeforeCommitOk = calls.some(c => c.action === 'addEntry');
+      const ok2 = page.locator('[data-daily-confirm="commit"] [data-daily-ok]');
+      if (process.env.SHOT_DIR) await page.screenshot({ path: path.join(process.env.SHOT_DIR, 'daily-2.png') }).catch(() => {});
+      if (await ok2.count()) await ok2.click().catch(() => {});
+      await page.waitForSelector('[data-auto-record]', { state: 'attached', timeout: 15000 }).catch(() => {});
+    } else {
+      await page.waitForTimeout(12000);
+      seen.inject = await page.locator('[data-daily-confirm]').count() > 0;
+    }
     const msg = await page.locator('[data-auto-record]').first().textContent().catch(() => null);
+    const cardsLeft = await page.locator('[data-daily-confirm]').count();
     await ctx.close();
-    return { calls, msg };
+    return { calls, msg, seen, cardsLeft };
   };
-  console.log('【每日自動記錄】');
+  console.log('【每日確認卡片】');
   {
     const r = await runAuto('①', assetRows);
     const add = r.calls.filter(c => c.action === 'addEntry');
     const p = add[0] && (add[0].payload || (add[0].args && add[0].args[0]) || add[0].body) || {};
-    chk('平日 14:30 自動 INJECT A+B', r.calls.some(c => c.action === 'saveFOSData') && r.calls.some(c => c.action === 'saveFOSDataB'), r.calls.map(c => c.action).join(','));
-    chk('自動寫入 ASSET 一筆（僅一筆）', add.length === 1, 'addEntry ×' + add.length);
-    chk('寫入內容：日期今天、台股 180,500、備註自動記錄', String(JSON.stringify(p)).includes('20261222') && String(JSON.stringify(p)).includes('180500') && String(JSON.stringify(p)).includes('自動記錄'), JSON.stringify(p).slice(0, 160));
-    chk('畫面顯示「已自動記錄」', /已自動記錄/.test(r.msg || ''), JSON.stringify(r.msg));
+    chk('平日 14:30 跳出卡片①（未按前不寫入）', r.seen.inject && !r.seen.commitBeforeOk);
+    chk('按確定 → INJECT A+B → 跳卡片②（未按前不寫 ASSET）', r.calls.some(c => c.action === 'saveFOSData') && r.calls.some(c => c.action === 'saveFOSDataB') && r.seen.commit && !r.seen.addBeforeCommitOk, r.calls.map(c => c.action).join(','));
+    chk('按確定 → 寫入 ASSET 一筆（僅一筆）', add.length === 1, 'addEntry ×' + add.length);
+    chk('寫入內容：日期今天、台股 180,500', String(JSON.stringify(p)).includes('20261222') && String(JSON.stringify(p)).includes('180500'), JSON.stringify(p).slice(0, 160));
+    chk('完成後卡片關閉、顯示「已記錄」', r.cardsLeft === 0 && /已記錄/.test(r.msg || ''), JSON.stringify(r.msg) + ' cards ' + r.cardsLeft);
     const rows2 = assetRows.concat([{ _rowIndex: 900, 日期: '2026/12/22', 台股: 1, 美股: 1, 加密貨幣: 1, 總資產: 3, 備註: '' }]);
     const r2 = await runAuto('②', rows2);
-    chk('ASSET 今天已有紀錄 → 不自動寫', !r2.calls.some(c => c.action === 'addEntry' || c.action === 'saveFOSData'), r2.calls.map(c => c.action).join(','));
+    chk('ASSET 今天已有紀錄 → 不跳卡片、不寫入', !r2.seen.inject && !r2.calls.some(c => c.action === 'addEntry' || c.action === 'saveFOSData'), r2.calls.map(c => c.action).join(','));
   }
   await browser.close();
 

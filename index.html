@@ -447,7 +447,7 @@
     const { useState, useEffect, useRef, useMemo, Fragment } = React;
 
     // 網頁版本時間：每次改版務必手動更新（不是頁面載入時間，是程式碼最後修改時間）
-    const APP_VERSION = '2026/12/22 12:06';
+    const APP_VERSION = '2026/12/22 12:29';
 
     /* ===================================================================
        共用工具
@@ -1965,7 +1965,7 @@
       const [aiFields, setAiFields] = useState({});
       const [isRecognizing, setIsRecognizing] = useState(false);
       const [isInjecting, setIsInjecting] = useState(false);
-      // 每日自動記錄（2026-12-22）：A／B 帳戶後端最新值都讀回來後才允許自動寫入
+      // 每日確認卡片（2026-12-22）：A／B 帳戶後端最新值都讀回來後才跳
       const [aLoaded, setALoaded] = useState(false);
       const [bLoaded, setBLoaded] = useState(false);
       // INJECT A+B 部分成功追蹤：已寫入的那一邊不再重送（見 handleInjectAll）
@@ -2897,9 +2897,10 @@
         } else {
           // 記下已成功的那一邊；兩邊都失敗時為 {false,false}，下次整筆重送
           setInjectDone({ a: aOk, b: bOk });
-          setTerminalMsg((auto ? '>> AUTO RECORD: ' : '>> ') + (aOk ? 'A OK / B FAILED — RETRY SENDS B ONLY.' : bOk ? 'B OK / A FAILED — RETRY SENDS A ONLY.' : 'A + B BOTH FAILED.'));
+          setTerminalMsg((auto ? '>> DAILY CONFIRM: ' : '>> ') + (aOk ? 'A OK / B FAILED — RETRY SENDS B ONLY.' : bOk ? 'B OK / A FAILED — RETRY SENDS A ONLY.' : 'A + B BOTH FAILED.'));
         }
         setIsInjecting(false);
+        return aOk && bOk;
       };
 
 
@@ -2911,19 +2912,25 @@
         catch (err) { setHistory(previousHistory); setTerminalMsg('>> FAILED.'); }
       };
 
-      /* 每日自動記錄（Boss 2026-12-22 拍板方案 A）：週一～五 14:00 後第一次打開 FOS，
-         等台股（當日收盤價）、美股、加密價格都到齊且已套用到表單，自動做 INJECT A+B → COMMIT DATA。
-         防呆：台股報價日期不是今天（休市）／任一有填數量的欄位缺價／ASSET 今天已有紀錄（含別台裝置）→ 不寫。
-         同一台裝置一天只嘗試一次（fos_auto_record_date），失敗不自動重試，改由手動按鈕處理。 */
-      const autoRecordReady = (() => {
+      /* 每日確認卡片（Boss 2026-12-22 拍板，取代同日的全自動寫入）：
+         週一～五 14:00 後打開 FOS，ASSET 今天還沒有紀錄（讀後端最新資料判斷，跨裝置）→ 全螢幕卡片①確認 INJECT A+B，
+         確定後 ASSET 跳卡片②確認 COMMIT DATA。台股報價日期不是今天（休市）不跳。
+         價格未到齊／表單尚未套用自動市值時，卡片①顯示「抓價中」、確定鈕不能按。
+         按取消：今天這台裝置不再跳（fos_daily_confirm_skip），手動按鈕照舊。 */
+      const DAILY_SKIP_KEY = 'fos_daily_confirm_skip';
+      const [dailySkipped, setDailySkipped] = useState(() => safeGetStorage(DAILY_SKIP_KEY, '') === getTodayYMD());
+      const [dailyStep, setDailyStep] = useState(null);   // null | 'inject' | 'sent'
+      const [dailyErr, setDailyErr] = useState('');
+      const dailyEligible = (() => {
         const now = new Date();
         const dow = now.getDay();
-        if (dow < 1 || dow > 5 || now.getHours() < 14) return false;
+        if (dow < 1 || dow > 5 || now.getHours() < 14 || dailySkipped) return false;
+        if (!aLoaded || !bLoaded || assetHasToday !== false) return false;
         const pad = (n) => String(n).padStart(2, '0');
         const todayIso = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
-        if (safeGetStorage('fos_auto_record_date', '') === todayIso.replace(/-/g, '')) return false;
-        if (!aLoaded || !bLoaded || writeLocked || isInjecting || assetHasToday !== false) return false;
-        if (etfQuoteMeta === null || p1CalcInputs.priceDate !== todayIso) return false;
+        return etfQuoteMeta !== null && p1CalcInputs.priceDate === todayIso;
+      })();
+      const dailyPricesReady = (() => {
         if (shareCalc.missing.length || bCalc.missing.length) return false;
         if (!(liveCrypto.BTC > 0)) return false;
         if (!((c0050 + c00733 + P1) > 0)) return false;
@@ -2932,17 +2939,15 @@
         if (!synced(bCalc.tsla, formDataB.tsla) || !synced(bCalc.qld, formDataB.qld) || !synced(bCalc.spcx, formDataB.spcx) || !synced(bCalc.cryptoTwd, formDataB.btc)) return false;
         return true;
       })();
-      const injectAllRef = useRef(null);
-      injectAllRef.current = handleInjectAll;
-      useEffect(() => {
-        if (!autoRecordReady) return;
-        // 等 3 秒讓各價格／表單同步穩定；期間條件不成立會取消。觸發時用最新一次 render 的 handleInjectAll
-        const timer = setTimeout(() => {
-          safeSetStorage('fos_auto_record_date', getTodayYMD());
-          if (injectAllRef.current) injectAllRef.current({ auto: true });
-        }, 3000);
-        return () => clearTimeout(timer);
-      }, [autoRecordReady]);
+      useEffect(() => { if (dailyEligible && dailyStep === null) setDailyStep('inject'); }, [dailyEligible, dailyStep]);
+      const skipDailyConfirm = () => { safeSetStorage(DAILY_SKIP_KEY, getTodayYMD()); setDailySkipped(true); setDailyStep('sent'); setDailyErr(''); };
+      const confirmDailyInject = async () => {
+        if (!dailyPricesReady || isInjecting || writeLocked) return;
+        setDailyErr('');
+        const ok = await handleInjectAll({ auto: true });
+        if (ok) setDailyStep('sent');
+        else setDailyErr('寫入沒有完全成功，可以再按一次確定重試（只會重送失敗的那一邊）。');
+      };
 
       /* 現金護城河 CASH MOAT — 計算（純新增，不引用/不影響 MR、C、B帳戶市值、雙引擎分流、ASSET曲線）
          v14.0 階段一：拿掉MONTHLY_DEBT×MONTHS公式與EXPOSED/BUILDING/FORTIFIED燈號，改成Boss手動
@@ -4017,6 +4022,43 @@
                   </button>
                 )}
               </div>
+
+              {dailyStep === 'inject' && ReactDOM.createPortal(
+                (() => {
+                  const fmt = (n) => (Number.isFinite(Number(n)) ? Math.round(Number(n)).toLocaleString('en-US') : '—');
+                  const usd = (n) => (Number.isFinite(Number(n)) ? Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 }) : '—');
+                  const usSum = (parseFloat(formDataB.tsla) || 0) + (parseFloat(formDataB.qld) || 0) + (parseFloat(formDataB.spcx) || 0);
+                  const cryptoTwd = (parseFloat(formDataB.btc) || 0) + (parseFloat(formDataB.eth) || 0);
+                  const row = (k, v, strong) => (<div className="flex justify-between gap-4 py-1.5 border-b border-slate-700/60 last:border-0"><span className="text-slate-400">{k}</span><span className={`font-mono ${strong ? 'text-amber-300 font-bold' : 'text-slate-100'}`}>{v}</span></div>);
+                  return (
+                    <div className="fixed inset-0 z-[10000] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4" data-daily-confirm="inject">
+                      <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-amber-500/40 bg-slate-900 shadow-2xl p-6 text-base">
+                        <div className="text-xs font-mono tracking-widest text-amber-500 mb-1">每日紀錄 1 / 2</div>
+                        <h3 className="text-xl font-bold text-slate-100 mb-4">確認 INJECT A+B</h3>
+                        <div className="text-sm mb-1 text-slate-500">A 帳戶</div>
+                        {row('0050', 'NT$ ' + fmt(c0050))}
+                        {row('00733', 'NT$ ' + fmt(c00733))}
+                        {row('P1（正二）', 'NT$ ' + fmt(P1))}
+                        {row('質押借款 L', 'NT$ ' + fmt(L))}
+                        {row('維持率 MR', nominalMRRaw > 0 ? nominalMR + '%' : '—', true)}
+                        <div className="text-sm mt-4 mb-1 text-slate-500">B 帳戶</div>
+                        {row('TSLA', 'US$ ' + usd(formDataB.tsla))}
+                        {row('QLD', 'US$ ' + usd(formDataB.qld))}
+                        {row('SPCX', 'US$ ' + usd(formDataB.spcx))}
+                        {row('美股合計', 'US$ ' + usd(usSum), true)}
+                        {row('加密貨幣', 'NT$ ' + fmt(cryptoTwd), true)}
+                        {!dailyPricesReady && <div className="mt-4 text-sm text-sky-300" data-daily-loading>抓價中…價格到齊後才能按確定{(shareCalc.missing.length || bCalc.missing.length) ? `（缺：${shareCalc.missing.concat(bCalc.missing).join('、')}）` : ''}</div>}
+                        {dailyErr && <div className="mt-4 text-sm text-rose-300">{dailyErr}</div>}
+                        <div className="mt-6 flex gap-3">
+                          <button type="button" onClick={skipDailyConfirm} className="flex-1 py-3 rounded-xl border border-slate-600 text-slate-300 font-bold">今天不記</button>
+                          <button type="button" data-daily-ok onClick={confirmDailyInject} disabled={!dailyPricesReady || isInjecting || writeLocked} className="flex-[2] py-3 rounded-xl bg-amber-500 text-slate-950 font-extrabold disabled:opacity-40">{isInjecting ? '寫入中…' : '確定 INJECT'}</button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })(),
+                document.body
+              )}
 
               {showFiatModal && isPart9 && ReactDOM.createPortal(
                 <React.Fragment>
@@ -8358,6 +8400,9 @@ Build the wall first. Attack second.`)}
         // 每日自動記錄：只有讀到後端最新（非快取）資料後，才回報「今天是否已有紀錄」
         const [freshLoaded, setFreshLoaded] = useState(false);
         const [autoMsg, setAutoMsg] = useState(null);
+        // 每日確認卡片②：INJECT 確認後帶進來的待寫入值（null＝不顯示）
+        const [pendingCommit, setPendingCommit] = useState(null);
+        const [pendingErr, setPendingErr] = useState('');
         const cacheStatus = useReadCacheStatus();
         const [rowSyncLock, setRowSyncLock] = useState(false);
         // 只有「上鎖之後才發出」的重新載入成功才能解鎖，避免上鎖前就在途中的舊載入帶回過期列號卻提早解鎖
@@ -8435,16 +8480,16 @@ Build the wall first. Attack second.`)}
         useEffect(() => {
             if (assetPrefill && assetPrefill.auto) {
                 clearPrefill();
-                const hm = () => { const d = new Date(); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
-                if (writeLocked || !freshLoaded || hasTodayRecord) { setAutoMsg({ ok: true, text: '今天已有紀錄，自動記錄略過' }); return; }
-                commitEntry({
+                if (!freshLoaded || hasTodayRecord) { setAutoMsg({ ok: true, text: '今天已有紀錄，不需再記' }); return; }
+                setPendingCommit({
                     date: getTodayYMD(),
                     twStock: String(assetPrefill.twStock ?? ''),
                     usStock: String(assetPrefill.usStock ?? ''),
                     crypto: String(assetPrefill.crypto ?? ''),
-                    note: '自動記錄',
+                    note: '',
                     allTwd: true
-                }, true).then(ok => setAutoMsg(ok ? { ok: true, text: `今天 ${hm()} 已自動記錄` } : { ok: false, text: '自動記錄失敗，請按 INJECT A+B 再 COMMIT 手動補記' }));
+                });
+                setPendingErr('');
                 return;
             }
             if (assetPrefill) {
@@ -8800,6 +8845,25 @@ Build the wall first. Attack second.`)}
             setFormData(prev => ({ ...prev, [name]: value, allTwd: name === 'usStock' ? false : prev.allTwd }));
             const keyMap = { twStock: 'asset_tw', usStock: 'asset_us', crypto: 'asset_crypto', date: 'asset_date' };
             if (keyMap[name]) safeSetStorage(keyMap[name], value);
+        };
+
+        const confirmPendingCommit = async () => {
+            if (!pendingCommit || isSubmitting || writeLocked) return;
+            setPendingErr('');
+            const fd = pendingCommit;
+            const ok = await commitEntry(fd, true);
+            if (ok) {
+                const d = new Date();
+                setPendingCommit(null);
+                setAutoMsg({ ok: true, text: `今天 ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')} 已記錄` });
+            } else setPendingErr('寫入失敗，可以再按一次確定重試。');
+        };
+        const cancelPendingCommit = () => {
+            safeSetStorage('fos_daily_confirm_skip', getTodayYMD());
+            // 數字留在寫入協議表單，之後要手動 COMMIT 不必重打
+            setFormData(pendingCommit);
+            setPendingCommit(null);
+            setPendingErr('');
         };
 
         const handleSubmit = (e) => {
@@ -9594,8 +9658,40 @@ Build the wall first. Attack second.`)}
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-10 relative z-10">
                     <div className="glass-card p-8 rounded-2xl lg:col-span-1 border-t-[6px] border-slate-800 dark:border-amber-500/50 flex flex-col stagger-1 relative overflow-hidden group shadow-lg">
                         <h3 className="text-xl font-mono text-slate-800 dark:text-amber-400 mb-8 uppercase tracking-widest font-extrabold relative z-10"><span className="vibe-hover-text">+ 寫入協議 WRITE</span></h3>
+                        {pendingCommit && ReactDOM.createPortal(
+                            (() => {
+                                const tw = Number(pendingCommit.twStock || 0), us = Number(pendingCommit.usStock || 0), cr = Number(pendingCommit.crypto || 0);
+                                const total = Math.round(tw + us + cr);
+                                const today = String(pendingCommit.date);
+                                let prev = null;
+                                data.forEach(r => { const d = formatYMD(r.日期).replace(/\D/g, '').slice(0, 8); if (d && d < today && (!prev || d > prev.d)) prev = { d, total: Number(r.總資產) || 0 }; });
+                                const diff = prev && prev.total > 0 ? total - prev.total : null;
+                                const fmt = (n) => Math.round(n).toLocaleString('en-US');
+                                const row = (k, v, cls) => (<div className="flex justify-between gap-4 py-1.5 border-b border-slate-700/60 last:border-0"><span className="text-slate-400">{k}</span><span className={`font-mono ${cls || 'text-slate-100'}`}>{v}</span></div>);
+                                return (
+                                    <div className="fixed inset-0 z-[10000] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4" data-daily-confirm="commit">
+                                        <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-amber-500/40 bg-slate-900 shadow-2xl p-6 text-base">
+                                            <div className="text-xs font-mono tracking-widest text-amber-500 mb-1">每日紀錄 2 / 2</div>
+                                            <h3 className="text-xl font-bold text-slate-100 mb-4">確認 COMMIT DATA</h3>
+                                            {row('日期', formatYMD(today))}
+                                            {row('台股', 'NT$ ' + fmt(tw))}
+                                            {row('美股', 'NT$ ' + fmt(us))}
+                                            {row('加密貨幣', 'NT$ ' + fmt(cr))}
+                                            {row('總資產', 'NT$ ' + fmt(total), 'text-amber-300 font-bold')}
+                                            {diff !== null && row(`比上一筆（${formatYMD(prev.d)}）`, (diff >= 0 ? '+' : '−') + fmt(Math.abs(diff)) + `（${diff >= 0 ? '+' : '−'}${(Math.abs(diff) / prev.total * 100).toFixed(2)}%）`, diff >= 0 ? 'text-rose-400 font-bold' : 'text-emerald-400 font-bold')}
+                                            {pendingErr && <div className="mt-4 text-sm text-rose-300">{pendingErr}</div>}
+                                            <div className="mt-6 flex gap-3">
+                                                <button type="button" onClick={cancelPendingCommit} className="flex-1 py-3 rounded-xl border border-slate-600 text-slate-300 font-bold">先不寫</button>
+                                                <button type="button" data-daily-ok onClick={confirmPendingCommit} disabled={isSubmitting || writeLocked} className="flex-[2] py-3 rounded-xl bg-amber-500 text-slate-950 font-extrabold disabled:opacity-40">{isSubmitting ? '寫入中…' : '確定 COMMIT'}</button>
+                                            </div>
+                                        </div>
+                                    </div>
+                                );
+                            })(),
+                            document.body
+                        )}
                         {autoMsg && <div data-auto-record={autoMsg.ok ? 'ok' : 'fail'} className={`-mt-4 mb-6 relative z-10 rounded-lg px-4 py-3 text-base font-bold border ${autoMsg.ok ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/30' : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/10 dark:text-rose-300 dark:border-rose-500/30'}`}>{autoMsg.text}</div>}
-                        <p className="-mt-4 mb-6 relative z-10 text-sm text-slate-500 dark:text-slate-400">週一～五 14:00 後打開 FOS 會自動記錄當天一筆；這裡用來補登或修正。</p>
+                        <p className="-mt-4 mb-6 relative z-10 text-sm text-slate-500 dark:text-slate-400">週一～五 14:00 後打開 FOS 會跳確認卡片記錄當天一筆；這裡用來補登或修正。</p>
                         <form onSubmit={handleSubmit} className="space-y-6 flex-grow relative z-10">
                             <div><label className="block text-lg font-mono text-slate-600 dark:text-amber-700 mb-2 font-bold vibe-hover-text">DATE [YYYYMMDD]</label><input required name="date" value={formData.date} onChange={handleInputChange} className="w-full px-5 py-4 text-xl rounded-lg font-mono shadow-sm" /></div>
 
