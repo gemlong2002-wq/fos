@@ -20,7 +20,7 @@ const chk = (n, a, e) => {
 const slice = (from, to) => { const i = H.indexOf(from); if (i < 0) throw new Error('anchor missing: ' + from); return H.slice(i, H.indexOf(to, i + from.length)); };
 
 const M = eval(slice('    const PNL_RANGES', '    const MonthlyPnlCard')
-  + '; ({ buildMonthlyPnl, pnlDayTs, PNL_RANGES, PNL_RANGE_KEY })');
+  + '; ({ buildMonthlyPnl, buildMonthDetails, pnlDayTs, PNL_RANGES, PNL_RANGE_KEY })');
 const TODAY = new Date(2026, 0, 15);
 
 const asset = [
@@ -89,6 +89,27 @@ chk('12月 接 3 月計算', D['2024-12'].pnl, 350000);
 const E = M.buildMonthlyPnl([], '2024', TODAY);
 chk('空資料 → 全部無紀錄', E.months.every(m => m.status === 'none'), true);
 chk('空資料 勝率 null', E.stats.winRate, null);
+
+console.log('【月份明細 buildMonthDetails】');
+const DR = [
+  { 日期: '2024/01/10', 台股: 500000, 美股: 300000, 加密貨幣: 200000, 總資產: 1000000 },
+  { 日期: '2024/01/31', 台股: 600000, 美股: 300000, 加密貨幣: 100000, 總資產: 1000000 },
+  { 日期: '2024/03/15', 台股: 650000, 美股: 350000, 加密貨幣: 50000,  總資產: 1050000 },
+  { 日期: '2024/03/31', 台股: 700000, 美股: 280000, 加密貨幣: 120000, 總資產: 1100000 },
+  { 日期: 'bad-date',   台股: 1,      美股: 1,      加密貨幣: 1,      總資產: 3 }
+];
+const MD = M.buildMonthDetails(DR);
+chk('明細月份', Object.keys(MD).join(','), '2024-01,2024-03');
+chk('首月無月初', MD['2024-01'].open, null);
+chk('首月筆數', MD['2024-01'].count, 2);
+chk('3月 月初取 1 月最後一筆', MD['2024-03'].open.date + '/' + MD['2024-03'].open.tw, '2024/01/31/600000');
+chk('3月 月底取最後一筆', MD['2024-03'].close.date, '2024/03/31');
+chk('3月 跨月', MD['2024-03'].spanMonths, 2);
+chk('3月 台股變動', MD['2024-03'].delta.tw, 100000);
+chk('3月 美股變動', MD['2024-03'].delta.us, -20000);
+chk('3月 加密變動', MD['2024-03'].delta.cr, 20000);
+chk('3月 總資產變動＝每月損益', MD['2024-03'].delta.total, M.buildMonthlyPnl(DR, '2024', TODAY).months[2].pnl);
+chk('缺欄位視為 0', M.buildMonthDetails([{ 日期: '2024/05/01', 總資產: 10 }])['2024-05'].close.us, 0);
 
 console.log('【其他】');
 const before = JSON.stringify(asset);
