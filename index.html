@@ -438,7 +438,7 @@
     const { useState, useEffect, useRef, useMemo, Fragment } = React;
 
     // 網頁版本時間：每次改版務必手動更新（不是頁面載入時間，是程式碼最後修改時間）
-    const APP_VERSION = '2026/12/22 09:45';
+    const APP_VERSION = '2026/12/22 10:05';
 
     /* ===================================================================
        共用工具
@@ -7737,12 +7737,39 @@ Build the wall first. Attack second.`)}
       } };
     }
 
+    // 2026-12-22 每月明細：每個有紀錄月份 → 月初（上一個有紀錄月份的最後一筆）與月底（當月最後一筆）的
+    // 台股／美股／加密／總資產，以及當月紀錄筆數。純函式，與 buildMonthlyPnl 同一套月底取值規則。
+    function buildMonthDetails(assetRecords) {
+      const ymOf = (ts) => { const d = new Date(ts); return d.getFullYear() * 12 + d.getMonth(); };
+      const ymStr = (i) => Math.floor(i / 12) + '-' + String(i % 12 + 1).padStart(2, '0');
+      const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+      const recs = (Array.isArray(assetRecords) ? assetRecords : []).map((r, i) => ({
+        ts: pnlDayTs(r && r.日期), total: Number(r && r.總資產), i,
+        tw: num(r && r.台股), us: num(r && r.美股), cr: num(r && r.加密貨幣)
+      })).filter(r => Number.isFinite(r.ts) && Number.isFinite(r.total)).sort((x, y) => x.ts - y.ts || x.i - y.i);
+      const last = new Map(), cnt = new Map();
+      recs.forEach(r => { const k = ymOf(r.ts); last.set(k, r); cnt.set(k, (cnt.get(k) || 0) + 1); });
+      const snap = (r) => { const d = new Date(r.ts); return { date: d.getFullYear() + '/' + String(d.getMonth() + 1).padStart(2, '0') + '/' + String(d.getDate()).padStart(2, '0'), tw: r.tw, us: r.us, cr: r.cr, total: r.total }; };
+      const out = {};
+      let prevK = null;
+      [...last.keys()].sort((a, b) => a - b).forEach(k => {
+        const close = snap(last.get(k));
+        const open = prevK == null ? null : snap(last.get(prevK));
+        out[ymStr(k)] = { ym: ymStr(k), open, close, count: cnt.get(k), spanMonths: prevK == null ? null : k - prevK,
+          delta: open ? { tw: close.tw - open.tw, us: close.us - open.us, cr: close.cr - open.cr, total: close.total - open.total } : null };
+        prevK = k;
+      });
+      return out;
+    }
+
     const MonthlyPnlCard = ({ data, cacheStatus }) => {
         const [open, setOpen] = useState(false);
         const [range, setRange] = useState(() => { const v = safeGetStorage(PNL_RANGE_KEY, 'last12'); return PNL_RANGES.includes(v) ? v : 'last12'; });
         const changeRange = (v) => { setRange(v); safeSetStorage(PNL_RANGE_KEY, v); setActiveYm(null); };
         const tipTouchRef = useRef(false);
-        const [activeYm, setActiveYm] = useState(null);   // 柱狀圖懸停／點選中的月份（手機點一下切換）
+        const [activeYm, setActiveYm] = useState(null);
+        const [detailYm, setDetailYm] = useState(null);   // 開啟月份明細的月份
+        const details = useMemo(() => open ? buildMonthDetails(data) : {}, [data, open]);   // 柱狀圖懸停／點選中的月份（手機點一下切換）
         const result = useMemo(() => open ? buildMonthlyPnl(data, range, new Date()) : null, [data, range, open]);
         const fmt = (v) => (v > 0 ? '+' : '') + Math.round(v).toLocaleString();
         const pct = (v) => v == null ? '—' : (v > 0 ? '+' : '') + (v * 100).toFixed(2) + '%';
@@ -7779,6 +7806,9 @@ Build the wall first. Attack second.`)}
                         <option value="2024">2024 年</option>
                     </select>
                 </div>
+                {open && result && detailYm && (
+                    <PnlMonthDetail months={result.months} details={details} startYm={detailYm} onClose={() => setDetailYm(null)} fmt={fmt} pct={pct} tone={tone} />
+                )}
                 {open && result && (
                     <div className="mt-6">
                         <div className="text-xs text-slate-500 dark:text-amber-600/80 mb-4 leading-relaxed">
@@ -7809,7 +7839,7 @@ Build the wall first. Attack second.`)}
                                                  onPointerEnter={(e) => { if (e.pointerType === 'mouse') setActiveYm(m.ym); }}
                                                  onPointerLeave={(e) => { if (e.pointerType === 'mouse') setActiveYm(a => a === m.ym ? null : a); }}
                                                  onPointerDown={(e) => { tipTouchRef.current = e.pointerType !== 'mouse'; }}
-                                                 onClick={() => setActiveYm(a => (tipTouchRef.current && a === m.ym) ? null : m.ym)}>
+                                                 onClick={() => { if (m.status !== 'ok') return; if (tipTouchRef.current && activeYm !== m.ym) setActiveYm(m.ym); else { setActiveYm(null); setDetailYm(m.ym); } }}>
                                                 {(() => { const active = activeYm === m.ym; const dim = !!activeYm && !active; const edgeX = idx === 0 ? '0' : idx === months.length - 1 ? '0' : '-50%';
                                                   return m.status === 'ok' ? (<>
                                                     <div className="absolute -inset-x-0.5 inset-y-0 rounded-md pointer-events-none bg-slate-400/10 dark:bg-amber-200/[0.05]"
@@ -7831,6 +7861,7 @@ Build the wall first. Attack second.`)}
                                                                   transition: 'opacity 200ms ease, transform 300ms cubic-bezier(0.34, 1.56, 0.64, 1)' }}>
                                                         <div className="text-xs font-extrabold leading-tight">{fmt(m.pnl)}</div>
                                                         <div className={'text-[11px] font-bold leading-tight ' + (up ? 'text-rose-400' : 'text-emerald-400')}>{pct(m.ret)}</div>
+                                                        <div className="text-[10px] leading-tight opacity-60 mt-0.5">點擊看明細</div>
                                                     </div>
                                                   </>
                                                 ) : (
@@ -7859,7 +7890,7 @@ Build the wall first. Attack second.`)}
                                 );
                                 const pos = m.pnl > 0, neg = m.pnl < 0;
                                 return (
-                                    <div key={m.ym} className={'relative flex items-center justify-between gap-3 pl-3 pr-3 py-2.5 rounded-lg overflow-hidden border-l-4 bg-slate-50/80 dark:bg-white/[0.03] ' + (pos ? 'border-rose-500' : neg ? 'border-emerald-500' : 'border-slate-400')}>
+                                    <div key={m.ym} onClick={() => setDetailYm(m.ym)} className={'cursor-pointer hover:brightness-110 active:scale-[0.99] transition relative flex items-center justify-between gap-3 pl-3 pr-3 py-2.5 rounded-lg overflow-hidden border-l-4 bg-slate-50/80 dark:bg-white/[0.03] ' + (pos ? 'border-rose-500' : neg ? 'border-emerald-500' : 'border-slate-400')}>
                                         <div className={'absolute inset-y-0 left-0 ' + (pos ? 'bg-rose-500/10' : 'bg-emerald-500/10')} style={{ width: (Math.abs(m.pnl) / maxAbs * 100) + '%' }}></div>
                                         <span className="relative font-bold text-slate-700 dark:text-amber-400 whitespace-nowrap">
                                             {m.ym}
@@ -7876,6 +7907,94 @@ Build the wall first. Attack second.`)}
                     </div>
                 )}
             </div>
+        );
+    };
+
+    /* 2026-12-22 每月損益・月份明細卡片輪播（彈出視窗）：點清單列或柱子開啟，左右滑看前後月份。純呈現。 */
+    const PnlMonthDetail = ({ months, details, startYm, onClose, fmt, pct, tone }) => {
+        const list = months.filter(m => m.status === 'ok' && details[m.ym]);
+        const [idx, setIdx] = useState(() => Math.max(0, list.findIndex(m => m.ym === startYm)));
+        const [dragDx, setDragDx] = useState(0);
+        const dragRef = useRef(null);
+        const n = list.length;
+        const go = (i) => { setDragDx(0); setIdx(Math.min(Math.max(i, 0), n - 1)); };
+        useEffect(() => {
+            const k = (e) => { if (e.key === 'Escape') onClose(); else if (e.key === 'ArrowLeft') go(idx - 1); else if (e.key === 'ArrowRight') go(idx + 1); };
+            window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k);
+        }, [idx, n]);
+        const onDown = (e) => { dragRef.current = { x: e.clientX, y: e.clientY, moved: false }; };
+        const onMove = (e) => { const d = dragRef.current; if (!d) return; const dx = e.clientX - d.x; if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(e.clientY - d.y)) { d.moved = true; setDragDx(dx); } };
+        const onUp = () => { const d = dragRef.current; dragRef.current = null; if (d && d.moved) { if (dragDx < -60) go(idx + 1); else if (dragDx > 60) go(idx - 1); else setDragDx(0); } };
+        if (!n) return null;
+        const parts = [['台股', 'tw'], ['美股', 'us'], ['加密', 'cr']];
+        return ReactDOM.createPortal(
+            <div className="fixed inset-0 z-[1000] flex flex-col justify-center" data-pnl-detail="1">
+                <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose}></div>
+                <div className="relative grid overflow-hidden py-6 select-none" style={{ touchAction: 'pan-y' }}
+                     onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp} onPointerLeave={onUp}>
+                    {list.map((m, i) => {
+                        const off = i - idx, a = Math.abs(off), vis = a <= 1, center = off === 0;
+                        const d = details[m.ym];
+                        const maxPart = Math.max(1, ...parts.map(([, k]) => Math.abs(d.delta[k])));
+                        return (
+                            <div key={m.ym} data-pnl-detail-card={m.ym}
+                                 onClick={() => { if (!center && vis) go(i); }}
+                                 className={'w-[86%] sm:w-[440px] justify-self-center rounded-2xl border p-5 sm:p-6 bg-white dark:bg-slate-900 border-slate-200 dark:border-amber-500/25 shadow-2xl' + (center ? '' : ' cursor-pointer')}
+                                 style={{ gridArea: '1 / 1', zIndex: 10 - a,
+                                          transform: 'translateX(calc(' + (off * 92) + '% + ' + (vis ? dragDx : 0) + 'px)) scale(' + (center ? 1 : 0.88) + ')',
+                                          opacity: vis ? (center ? 1 : 0.4) : 0, pointerEvents: vis ? 'auto' : 'none',
+                                          transition: (dragRef.current && dragRef.current.moved) ? 'none' : 'transform 420ms cubic-bezier(0.22, 1, 0.36, 1), opacity 320ms ease' }}>
+                                <div className="flex items-start justify-between gap-2 mb-1">
+                                    <div>
+                                        <div className="font-mono font-black text-2xl text-slate-800 dark:text-amber-400">{m.ym}</div>
+                                        <div className="text-xs font-mono text-slate-500 mt-0.5">{d.open.date} → {d.close.date}{m.spanMonths > 1 ? '　跨 ' + m.spanMonths + ' 個月' : ''}　｜　當月 {d.count} 筆</div>
+                                    </div>
+                                    {center && <button type="button" onClick={onClose} className="text-slate-400 hover:text-rose-500 text-xl leading-none px-1" aria-label="關閉">✕</button>}
+                                </div>
+                                <div className="flex items-baseline gap-3 my-4">
+                                    <span className={'font-mono font-extrabold text-3xl ' + tone(m.pnl)}>{fmt(m.pnl)}</span>
+                                    <span className={'font-mono font-bold text-base ' + tone(m.pnl)}>{pct(m.ret)}</span>
+                                </div>
+                                <div className="text-xs font-mono text-slate-500 mb-4">總資產 {Math.round(d.open.total).toLocaleString()} → {Math.round(d.close.total).toLocaleString()}</div>
+                                <div className="text-xs font-bold tracking-widest text-sky-500 mb-2">各部位變動</div>
+                                <div className="space-y-2.5 mb-4">
+                                    {parts.map(([label, k]) => {
+                                        const v = d.delta[k], w = Math.abs(v) / maxPart * 50;
+                                        return (
+                                            <div key={k} className="grid grid-cols-[3rem_1fr_auto] items-center gap-3">
+                                                <span className="text-sm font-bold text-slate-600 dark:text-slate-300">{label}</span>
+                                                <div className="relative h-3 rounded-full bg-slate-100 dark:bg-white/5 overflow-hidden">
+                                                    <div className="absolute inset-y-0 left-1/2 w-px bg-slate-300 dark:bg-slate-600"></div>
+                                                    <div className={'absolute inset-y-0 rounded-full ' + (v >= 0 ? 'bg-gradient-to-r from-rose-500 to-rose-400' : 'bg-gradient-to-l from-emerald-500 to-emerald-400')}
+                                                         style={{ width: w + '%', left: v >= 0 ? '50%' : (50 - w) + '%', transition: 'width 500ms cubic-bezier(0.22, 1, 0.36, 1)' }}></div>
+                                                </div>
+                                                <span className={'text-sm font-mono font-bold text-right min-w-[7.5rem] ' + tone(v)}>{fmt(v)}</span>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                                <div className="grid grid-cols-3 gap-2 text-center text-[11px] font-mono text-slate-500 mb-3">
+                                    {parts.map(([label, k]) => (
+                                        <div key={k} className="rounded-lg bg-slate-50 dark:bg-white/[0.03] py-1.5">
+                                            <div className="font-bold">{label} 月底</div>
+                                            <div className="text-slate-700 dark:text-slate-300">{Math.round(d.close[k]).toLocaleString()}</div>
+                                        </div>
+                                    ))}
+                                </div>
+                                <div className="text-[11px] text-slate-400 leading-relaxed">各部位變動含入金、增貸與匯率影響，與每月損益同一口徑。</div>
+                            </div>
+                        );
+                    })}
+                </div>
+                <div className="relative flex items-center justify-center gap-4">
+                    <button type="button" onClick={() => go(idx - 1)} disabled={idx === 0} aria-label="上一個月"
+                            className="w-11 h-11 rounded-full bg-white/90 dark:bg-slate-800 text-slate-600 dark:text-slate-200 shadow disabled:opacity-30">←</button>
+                    <span className="font-mono text-sm text-white/90">{idx + 1} / {n}</span>
+                    <button type="button" onClick={() => go(idx + 1)} disabled={idx === n - 1} aria-label="下一個月"
+                            className="w-11 h-11 rounded-full bg-white/90 dark:bg-slate-800 text-slate-600 dark:text-slate-200 shadow disabled:opacity-30">→</button>
+                </div>
+            </div>,
+            document.body
         );
     };
 
