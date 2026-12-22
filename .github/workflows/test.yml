@@ -24,6 +24,10 @@ jobs:
         working-directory: tests
         run: npm ci
 
+      - name: Install Playwright Chromium (for verify-render)
+        working-directory: tests
+        run: npx playwright install --with-deps chromium
+
       - name: Run assertions against index.html
         working-directory: tests
         run: npm test
