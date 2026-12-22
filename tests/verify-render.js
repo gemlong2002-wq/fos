@@ -55,6 +55,14 @@ let fail = 0, count = 0;
 const chk = (n, ok, detail) => { count++; if (!ok) fail++; console.log('   ', n.padEnd(36), ok ? '✓' : '✗ ' + (detail || '')); };
 
 (async () => {
+  console.log('【加到主畫面（PWA）】');
+  {
+    const root = path.resolve(__dirname, '..');
+    let man = null; try { man = JSON.parse(fs.readFileSync(path.join(root, 'manifest.webmanifest'), 'utf8')); } catch (e) {}
+    chk('manifest 可解析且為 standalone', !!man && man.display === 'standalone');
+    chk('manifest 圖示檔都存在', !!man && (man.icons || []).length >= 2 && man.icons.every(i => fs.existsSync(path.join(root, i.src))));
+    chk('index.html 已掛 manifest 與 iOS 圖示', /rel="manifest" href="manifest\.webmanifest"/.test(HTML) && /rel="apple-touch-icon" href="icons\/apple-touch-icon\.png"/.test(HTML) && fs.existsSync(path.join(root, 'icons/apple-touch-icon.png')));
+  }
   console.log('【GAS 端點辨識】');
   chk('三個後端網址都找得到', ID.fos && ID.debt && ID.amber, JSON.stringify(ID));
 
@@ -68,6 +76,11 @@ const chk = (n, ok, detail) => { count++; if (!ok) fail++; console.log('   ', n.
     await page.route('**/*', async (route) => {
       const req = route.request(), url = req.url();
       if (url === ORIGIN || url === ORIGIN + 'index.html') return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: HTML });
+      if (url.startsWith(ORIGIN)) {                                        // manifest、icons 等同站資源：直接讀 repo 檔案
+        const f = path.resolve(__dirname, '..', decodeURIComponent(new URL(url).pathname.slice(1)));
+        if (f.startsWith(path.resolve(__dirname, '..')) && fs.existsSync(f) && fs.statSync(f).isFile()) return route.fulfill({ status: 200, body: fs.readFileSync(f) });
+        return route.fulfill({ status: 404, body: '' });
+      }
       for (const [re, file] of LIBS) if (re.test(url)) return route.fulfill({ status: 200, contentType: 'text/javascript', body: fs.readFileSync(path.join(NM, file)) });
       if (/cdn\.tailwindcss\.com/.test(url)) return route.fulfill({ status: 200, contentType: 'text/javascript', body: 'window.tailwind = window.tailwind || {};' });
       if (/fonts\.(googleapis|gstatic)\.com/.test(url)) return route.fulfill({ status: 200, contentType: 'text/css', body: '' });

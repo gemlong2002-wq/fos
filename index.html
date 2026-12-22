@@ -6,6 +6,15 @@
   <meta name="google" content="notranslate">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Unified Terminal | Amber Asset + FOS Boss v12.2</title>
+  <!-- 2026-12-22 加到主畫面（PWA）：Android 用 manifest、iOS 用 apple-* 標籤；刻意不加 Service Worker，避免手機卡在舊版 -->
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <meta name="theme-color" content="#020617">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-title" content="FOS">
 
   <!-- ===== 統一 CDN（單一份，避免重複載入）===== -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js" crossorigin></script>
@@ -438,7 +447,7 @@
     const { useState, useEffect, useRef, useMemo, Fragment } = React;
 
     // 網頁版本時間：每次改版務必手動更新（不是頁面載入時間，是程式碼最後修改時間）
-    const APP_VERSION = '2026/12/22 10:45';
+    const APP_VERSION = '2026/12/22 10:55';
 
     /* ===================================================================
        共用工具
