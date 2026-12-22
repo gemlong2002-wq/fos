@@ -447,7 +447,7 @@
     const { useState, useEffect, useRef, useMemo, Fragment } = React;
 
     // 網頁版本時間：每次改版務必手動更新（不是頁面載入時間，是程式碼最後修改時間）
-    const APP_VERSION = '2026/12/22 11:45';
+    const APP_VERSION = '2026/12/22 12:01';
 
     /* ===================================================================
        共用工具
@@ -1809,7 +1809,7 @@
       );
     };
 
-    function FosTerminal({ isDarkMode, isEng, onInjectPrefill, onLAmountChange, onPledgeRateChange, debtMonthlyTotal, totalAssetsFromAsset, bAccountFromAsset, onLiquidityBufferChange }) {
+    function FosTerminal({ isDarkMode, isEng, onInjectPrefill, assetHasToday, onLAmountChange, onPledgeRateChange, debtMonthlyTotal, totalAssetsFromAsset, bAccountFromAsset, onLiquidityBufferChange }) {
       /* v15.0 §4.2 — 燈號三段制（原 ZONE1/2/3/DANGER 四段作廢，🟠 310~330 撤銷）：
            🟢 GREEN  MR ≥ 350
            🟡 YELLOW 260 ≤ MR < 350
@@ -1965,6 +1965,9 @@
       const [aiFields, setAiFields] = useState({});
       const [isRecognizing, setIsRecognizing] = useState(false);
       const [isInjecting, setIsInjecting] = useState(false);
+      // 每日自動記錄（2026-12-22）：A／B 帳戶後端最新值都讀回來後才允許自動寫入
+      const [aLoaded, setALoaded] = useState(false);
+      const [bLoaded, setBLoaded] = useState(false);
       // INJECT A+B 部分成功追蹤：已寫入的那一邊不再重送（見 handleInjectAll）
       const [injectDone, setInjectDone] = useState({ a: false, b: false });
       const fileInputRef = useRef(null);
@@ -2453,6 +2456,7 @@
           await loadWithReadCache('getHistoryData_60', () => gasAPI('getHistoryData', 60), applyHistoryResponse,
             (res) => !!res && !!res.success && Array.isArray(res.data), cacheStatus.ctl);
           setLoadError('');
+          setALoaded(true);
         } catch (err) {
           if (!(err && err.cacheShown)) setLoadError(`getHistoryData：${err && err.message ? err.message : String(err)}`);
         }
@@ -2489,6 +2493,7 @@
                 cryptoCost: res.data.cryptoCost !== undefined && res.data.cryptoCost !== null ? String(res.data.cryptoCost) : p.cryptoCost }));
             }
           }, (res) => !!res && !!res.success, cacheStatus.ctl);
+          setBLoaded(true);
         } catch (err) {}
       };
       const reloadFosData = () => { fetchHistory(); fetchHistoryB(); fetchCryptoConfig(); fetchCashMoat(); };
@@ -2863,8 +2868,9 @@
         catch (err) { return false; }
       };
 
-      const handleInjectAll = async () => {
+      const handleInjectAll = async (opts) => {
         if (isInjecting || writeLocked) return;
+        const auto = !!(opts && opts.auto === true);
         setIsInjecting(true);
         const needA = !injectDone.a;
         const needB = !injectDone.b;
@@ -2887,14 +2893,15 @@
           const usStockTwd = Math.round(usStockUsdSum * rate);
           const cryptoTwd = Math.round((parseFloat(formDataB.eth) || 0) + (parseFloat(formDataB.btc) || 0));
           const twStockTwd = Math.round(c0050 + c00733 + P1);
-          if (onInjectPrefill) onInjectPrefill({ twStock: twStockTwd, usStock: usStockTwd, crypto: cryptoTwd });
+          if (onInjectPrefill) onInjectPrefill({ twStock: twStockTwd, usStock: usStockTwd, crypto: cryptoTwd, auto });
         } else {
           // 記下已成功的那一邊；兩邊都失敗時為 {false,false}，下次整筆重送
           setInjectDone({ a: aOk, b: bOk });
-          setTerminalMsg(aOk ? '>> A OK / B FAILED — RETRY SENDS B ONLY.' : bOk ? '>> B OK / A FAILED — RETRY SENDS A ONLY.' : '>> A + B BOTH FAILED.');
+          setTerminalMsg((auto ? '>> AUTO RECORD: ' : '>> ') + (aOk ? 'A OK / B FAILED — RETRY SENDS B ONLY.' : bOk ? 'B OK / A FAILED — RETRY SENDS A ONLY.' : 'A + B BOTH FAILED.'));
         }
         setIsInjecting(false);
       };
+
 
       const handleDelete = async (dateId) => {
         if (writeLocked) return;
@@ -2903,6 +2910,39 @@
         try { const res = await gasAPI('deleteFOSData', dateId); if (res.success) setTerminalMsg('>> DONE.'); else throw new Error(); }
         catch (err) { setHistory(previousHistory); setTerminalMsg('>> FAILED.'); }
       };
+
+      /* 每日自動記錄（Boss 2026-12-22 拍板方案 A）：週一～五 14:00 後第一次打開 FOS，
+         等台股（當日收盤價）、美股、加密價格都到齊且已套用到表單，自動做 INJECT A+B → COMMIT DATA。
+         防呆：台股報價日期不是今天（休市）／任一有填數量的欄位缺價／ASSET 今天已有紀錄（含別台裝置）→ 不寫。
+         同一台裝置一天只嘗試一次（fos_auto_record_date），失敗不自動重試，改由手動按鈕處理。 */
+      const autoRecordReady = (() => {
+        const now = new Date();
+        const dow = now.getDay();
+        if (dow < 1 || dow > 5 || now.getHours() < 14) return false;
+        const pad = (n) => String(n).padStart(2, '0');
+        const todayIso = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
+        if (safeGetStorage('fos_auto_record_date', '') === todayIso.replace(/-/g, '')) return false;
+        if (!aLoaded || !bLoaded || writeLocked || isInjecting || assetHasToday !== false) return false;
+        if (etfQuoteMeta === null || p1CalcInputs.priceDate !== todayIso) return false;
+        if (shareCalc.missing.length || bCalc.missing.length) return false;
+        if (!(liveCrypto.BTC > 0)) return false;
+        if (!((c0050 + c00733 + P1) > 0)) return false;
+        const synced = (v, f) => v == null || String(v) === String(f);
+        if (!synced(shareCalc.c0050, formData.c0050) || !synced(shareCalc.c00733, formData.c00733) || !synced(shareCalc.p1Total, formData.p1Total)) return false;
+        if (!synced(bCalc.tsla, formDataB.tsla) || !synced(bCalc.qld, formDataB.qld) || !synced(bCalc.spcx, formDataB.spcx) || !synced(bCalc.cryptoTwd, formDataB.btc)) return false;
+        return true;
+      })();
+      const injectAllRef = useRef(null);
+      injectAllRef.current = handleInjectAll;
+      useEffect(() => {
+        if (!autoRecordReady) return;
+        // 等 3 秒讓各價格／表單同步穩定；期間條件不成立會取消。觸發時用最新一次 render 的 handleInjectAll
+        const timer = setTimeout(() => {
+          safeSetStorage('fos_auto_record_date', getTodayYMD());
+          if (injectAllRef.current) injectAllRef.current({ auto: true });
+        }, 3000);
+        return () => clearTimeout(timer);
+      }, [autoRecordReady]);
 
       /* 現金護城河 CASH MOAT — 計算（純新增，不引用/不影響 MR、C、B帳戶市值、雙引擎分流、ASSET曲線）
          v14.0 階段一：拿掉MONTHLY_DEBT×MONTHS公式與EXPOSED/BUILDING/FORTIFIED燈號，改成Boss手動
@@ -8293,7 +8333,7 @@ Build the wall first. Attack second.`)}
         );
     };
 
-    const AssetTerminal = ({ theme, assetPrefill, clearPrefill, lAmount, onTotalAssetsChange, onBAccountChange }) => {
+    const AssetTerminal = ({ theme, assetPrefill, clearPrefill, onTodayRecordChange, lAmount, onTotalAssetsChange, onBAccountChange }) => {
         const tierConfigs = useMemo(() => {
             return compoundTargets.map((data, index) => {
                 let colorsLight = "from-cyan-500 via-blue-500 to-indigo-500";
@@ -8315,6 +8355,9 @@ Build the wall first. Attack second.`)}
         const [marketData, setMarketData] = useState(null);
         const [loading, setLoading] = useState(true);
         const [loadError, setLoadError] = useState('');
+        // 每日自動記錄：只有讀到後端最新（非快取）資料後，才回報「今天是否已有紀錄」
+        const [freshLoaded, setFreshLoaded] = useState(false);
+        const [autoMsg, setAutoMsg] = useState(null);
         const cacheStatus = useReadCacheStatus();
         const [rowSyncLock, setRowSyncLock] = useState(false);
         // 只有「上鎖之後才發出」的重新載入成功才能解鎖，避免上鎖前就在途中的舊載入帶回過期列號卻提早解鎖
@@ -8384,7 +8427,26 @@ Build the wall first. Attack second.`)}
             if (assetPrefill) clearPrefill();
         }, []);
 
+        const hasTodayRecord = data.some(r => formatYMD(r.日期).replace(/\D/g, '').slice(0, 8) === getTodayYMD());
         useEffect(() => {
+            if (onTodayRecordChange) onTodayRecordChange(freshLoaded ? hasTodayRecord : null);
+        }, [freshLoaded, hasTodayRecord]);
+
+        useEffect(() => {
+            if (assetPrefill && assetPrefill.auto) {
+                clearPrefill();
+                const hm = () => { const d = new Date(); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
+                if (writeLocked || !freshLoaded || hasTodayRecord) { setAutoMsg({ ok: true, text: '今天已有紀錄，自動記錄略過' }); return; }
+                commitEntry({
+                    date: getTodayYMD(),
+                    twStock: String(assetPrefill.twStock ?? ''),
+                    usStock: String(assetPrefill.usStock ?? ''),
+                    crypto: String(assetPrefill.crypto ?? ''),
+                    note: '自動記錄',
+                    allTwd: true
+                }, true).then(ok => setAutoMsg(ok ? { ok: true, text: `今天 ${hm()} 已自動記錄` } : { ok: false, text: '自動記錄失敗，請按 INJECT A+B 再 COMMIT 手動補記' }));
+                return;
+            }
             if (assetPrefill) {
                 setFormData({
                     date: getTodayYMD(),
@@ -8409,6 +8471,7 @@ Build the wall first. Attack second.`)}
                     const sortedData = [...res].sort((a, b) => String(a.日期).localeCompare(String(b.日期)));
                     setData(sortedData);
                     setLoading(false);
+                    if (!fromCache) setFreshLoaded(true);
                 }, (res) => Array.isArray(res), cacheStatus.ctl)
                 .then(() => { setLoadError(''); if (loadSeq > rowSyncLockSeqRef.current) setRowSyncLock(false); })
                 .catch((err) => {
@@ -8739,16 +8802,21 @@ Build the wall first. Attack second.`)}
             if (keyMap[name]) safeSetStorage(keyMap[name], value);
         };
 
-        const handleSubmit = async (e) => {
+        const handleSubmit = (e) => {
             e.preventDefault();
             if (writeLocked) return;
+            commitEntry(formData, false);
+        };
+
+        // fd＝要寫入的表單值；silent＝自動記錄（失敗不跳 alert，由呼叫端顯示提示）。回傳是否成功
+        const commitEntry = async (fd, silent) => {
             setIsSubmitting(true);
-            const tw = Number(formData.twStock || 0);
-            const usVal = Number(formData.usStock || 0);
-            const usStockTwd = formData.allTwd ? usVal : Math.round(usVal * fxRate);
-            const cr = Number(formData.crypto || 0);
+            const tw = Number(fd.twStock || 0);
+            const usVal = Number(fd.usStock || 0);
+            const usStockTwd = fd.allTwd ? usVal : Math.round(usVal * fxRate);
+            const cr = Number(fd.crypto || 0);
             const newTotal = Math.round(tw + usStockTwd + cr);
-            const payload = { date: formData.date, twStock: tw, usStock: usStockTwd, crypto: cr, note: formData.note, total: newTotal };
+            const payload = { date: fd.date, twStock: tw, usStock: usStockTwd, crypto: cr, note: fd.note, total: newTotal };
 
             const previousData = [...data];
 
@@ -8812,16 +8880,20 @@ Build the wall first. Attack second.`)}
                 if (res.status === 'success') {
                     setData(prev => prev.map(item => item._rowIndex === tempId ? { ...item, _rowIndex: res.newRowIndex } : item));
                     loadTerminalData();
+                    return true;
                 } else {
                     setData(previousData);
-                    alert("SYNC ERROR");
+                    if (!silent) alert("SYNC ERROR");
+                    return false;
                 }
             } catch (err) {
                 setIsSubmitting(false);
                 setData(previousData);
+                if (silent) return false;
                 if (err.message === 'ACCESS_UNAUTHORIZED') alert("密碼錯誤，請重新輸入");
                 else if (err.message === 'ACCESS_LOCKED') alert("已鎖定，請稍後再試");
                 else alert("NETWORK ERROR");
+                return false;
             }
         };
 
@@ -9522,6 +9594,8 @@ Build the wall first. Attack second.`)}
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-10 relative z-10">
                     <div className="glass-card p-8 rounded-2xl lg:col-span-1 border-t-[6px] border-slate-800 dark:border-amber-500/50 flex flex-col stagger-1 relative overflow-hidden group shadow-lg">
                         <h3 className="text-xl font-mono text-slate-800 dark:text-amber-400 mb-8 uppercase tracking-widest font-extrabold relative z-10"><span className="vibe-hover-text">+ 寫入協議 WRITE</span></h3>
+                        {autoMsg && <div data-auto-record={autoMsg.ok ? 'ok' : 'fail'} className={`-mt-4 mb-6 relative z-10 rounded-lg px-4 py-3 text-base font-bold border ${autoMsg.ok ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/30' : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/10 dark:text-rose-300 dark:border-rose-500/30'}`}>{autoMsg.text}</div>}
+                        <p className="-mt-4 mb-6 relative z-10 text-sm text-slate-500 dark:text-slate-400">週一～五 14:00 後打開 FOS 會自動記錄當天一筆；這裡用來補登或修正。</p>
                         <form onSubmit={handleSubmit} className="space-y-6 flex-grow relative z-10">
                             <div><label className="block text-lg font-mono text-slate-600 dark:text-amber-700 mb-2 font-bold vibe-hover-text">DATE [YYYYMMDD]</label><input required name="date" value={formData.date} onChange={handleInputChange} className="w-full px-5 py-4 text-xl rounded-lg font-mono shadow-sm" /></div>
 
@@ -11018,6 +11092,8 @@ Build the wall first. Attack second.`)}
       const [activeTab, setActiveTab] = useState(safeGetStorage('app_active_tab', 'asset'));
       const [appReady, setAppReady] = useState(false);
       const [assetPrefill, setAssetPrefill] = useState(null);
+      // null＝ASSET 尚未讀到後端最新資料；true/false＝今天是否已有紀錄（每日自動記錄防重複）
+      const [assetHasToday, setAssetHasToday] = useState(null);
       // v12.9 — 借款L：比照 onInjectPrefill 模式，FosTerminal 即時回傳給 AppShell 再轉給 AssetTerminal（WCI卡用）
       // 初始值同樣讀 fos_lAmount，避免頁面剛載入、使用者還沒打字時 AMBER 拿不到值
       const [lAmount, setLAmount] = useState(safeGetStorage('fos_lAmount', ''));
@@ -11203,10 +11279,10 @@ Build the wall first. Attack second.`)}
           )}
 
           <div style={{ display: activeTab === 'asset' ? 'block' : 'none' }}>
-            <AssetTerminal theme={theme} assetPrefill={assetPrefill} clearPrefill={() => setAssetPrefill(null)} lAmount={lAmount} onTotalAssetsChange={setTotalAssetsFromAsset} onBAccountChange={setBAccountFromAsset} />
+            <AssetTerminal theme={theme} assetPrefill={assetPrefill} clearPrefill={() => setAssetPrefill(null)} onTodayRecordChange={setAssetHasToday} lAmount={lAmount} onTotalAssetsChange={setTotalAssetsFromAsset} onBAccountChange={setBAccountFromAsset} />
           </div>
           <div style={{ display: activeTab === 'fos' ? 'block' : 'none' }}>
-            <FosTerminal isDarkMode={isDark} isEng={isEng} onInjectPrefill={(vals) => { setAssetPrefill(vals); setActiveTab('asset'); }} onLAmountChange={setLAmount} onPledgeRateChange={setPledgeRate} debtMonthlyTotal={debtMonthlyTotal} totalAssetsFromAsset={totalAssetsFromAsset} bAccountFromAsset={bAccountFromAsset} onLiquidityBufferChange={setLiquidityBufferFromAsset} />
+            <FosTerminal isDarkMode={isDark} isEng={isEng} onInjectPrefill={(vals) => { setAssetPrefill(vals); if (!vals.auto) setActiveTab('asset'); }} assetHasToday={assetHasToday} onLAmountChange={setLAmount} onPledgeRateChange={setPledgeRate} debtMonthlyTotal={debtMonthlyTotal} totalAssetsFromAsset={totalAssetsFromAsset} bAccountFromAsset={bAccountFromAsset} onLiquidityBufferChange={setLiquidityBufferFromAsset} />
           </div>
           <div style={{ display: activeTab === 'debt' ? 'block' : 'none' }}>
             <DebtTerminal isDarkMode={isDark} isEng={isEng} onDebtTotalChange={setDebtMonthlyTotal} liquidityBufferFromAsset={liquidityBufferFromAsset} />
