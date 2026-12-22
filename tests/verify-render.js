@@ -276,6 +276,39 @@ const chk = (n, ok, detail) => { count++; if (!ok) fail++; console.log('   ', n.
     chk('14:05 回到畫面 → 重讀 ASSET 判斷今天有無紀錄', dashAfter > dashBefore, `dash ${dashBefore}→${dashAfter}`);
     chk('重抓後跳出卡片①', cardAt14 === 1);
   }
+  /* ④ 現金護城河關頁補送（2026-12-22）：輸入後 600ms 內關頁 → 用 sendBeacon 立刻送出最新值，且不重複送 */
+  {
+    const calls = [];
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const page = await ctx.newPage();
+    page.on('pageerror', e => errors.push(`[護城河補送] ${e.message}`));
+    await page.addInitScript(() => { const d = new Date(); try { localStorage.setItem('fos_daily_confirm_skip', d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0')); } catch (e) {} });
+    await installRoutes(page, { fos: (a) => (a === 'saveCashMoat' ? { success: true } : fosMock(a)), amber: amberMock }, calls, blocked);
+    await page.goto(ORIGIN, { waitUntil: 'domcontentloaded' });
+    const pw = page.locator('input[type="password"]').first();
+    await pw.waitFor({ timeout: 30000 }).catch(() => {});
+    if (await pw.count() > 0) { await pw.fill('render-test'); await pw.press('Enter'); }
+    await page.waitForSelector('[data-pnl-card]', { timeout: 30000 }).catch(() => {});
+    const fosTab = page.locator('button', { hasText: 'FOS' }).first();
+    if (await fosTab.count()) { await fosTab.click().catch(() => {}); await page.waitForTimeout(800); }
+    await page.waitForTimeout(3000);   // 等快取期寫入鎖解除
+    // 現金護城河在彈窗裡：點 mini 卡打開
+    const moatCard = page.locator('span:visible', { hasText: /^現金護城河$/ }).first();
+    if (await moatCard.count()) { await moatCard.scrollIntoViewIfNeeded().catch(() => {}); await moatCard.click().catch(() => {}); await page.waitForTimeout(800); }
+    const cash = page.locator('input[name="cash"]').first();
+    let found = await cash.count() > 0, sent = [], early = 0;
+    if (found) {
+      await cash.fill('123456');
+      await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+      await page.waitForTimeout(250);                       // 遠早於 600ms debounce：只有補送機制會在這時送出
+      early = calls.filter(c => c.action === 'saveCashMoat').length;
+      await page.waitForTimeout(1500);                      // 再等過 debounce：不得重複送
+      sent = calls.filter(c => c.action === 'saveCashMoat');
+    }
+    await ctx.close();
+    chk('找得到現金護城河輸入框', found);
+    chk('輸入後立刻關頁 → 立即補送最新值且只送一次', early === 1 && sent.length === 1 && JSON.stringify(sent[0].args || []).startsWith('[123456'), JSON.stringify(sent.map(c => c.args)));
+  }
   await browser.close();
 
   console.log('【錯誤彙整】');
