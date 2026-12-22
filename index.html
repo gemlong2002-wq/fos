@@ -447,7 +447,7 @@
     const { useState, useEffect, useRef, useMemo, Fragment } = React;
 
     // 網頁版本時間：每次改版務必手動更新（不是頁面載入時間，是程式碼最後修改時間）
-    const APP_VERSION = '2026/12/22 11:25';
+    const APP_VERSION = '2026/12/22 11:45';
 
     /* ===================================================================
        共用工具
@@ -1746,6 +1746,35 @@
       return out;
     };
 
+    /* 2026-12-22 B 帳戶持有數量 → 自動市值。美股＝股數 × 美元現價（結果為美元，與原欄位單位相同）；
+       加密＝（BTC 枚數 × BTC 美元價＋ETH 枚數 × ETH 美元價）× 匯率（結果為台幣，與原加密欄相同）。
+       數量存本機（fos_qty_tsla／qld／spcx／btc／eth）。數量留空＝該欄維持手動（回 null）；缺價＝missing。 */
+    const B_QTY_KEYS = { qTsla: 'fos_qty_tsla', qQld: 'fos_qty_qld', qSpcx: 'fos_qty_spcx', qBtc: 'fos_qty_btc', qEth: 'fos_qty_eth' };
+    const computeBValues = (q, px) => {
+      const num = (v) => { const s = String(v == null ? '' : v).trim(); if (s === '') return null; const n = Number(s); return Number.isFinite(n) && n >= 0 ? n : NaN; };
+      const pos = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : null; };
+      const out = { tsla: null, qld: null, spcx: null, cryptoTwd: null, missing: [] };
+      [['qTsla', 'tsla', 'TSLA'], ['qQld', 'qld', 'QLD'], ['qSpcx', 'spcx', 'SPCX']].forEach(([qk, k, tk]) => {
+        const n = num(q && q[qk]); if (n === null) return;
+        if (Number.isNaN(n)) { out.missing.push(tk + ' 股數格式錯誤'); return; }
+        const p = pos(px && px[tk]); if (p == null) { out.missing.push(tk + ' 現價'); return; }
+        out[k] = Math.round(n * p * 100) / 100;
+      });
+      const b = num(q && q.qBtc), e = num(q && q.qEth);
+      if (b !== null || e !== null) {
+        let usd = 0, ok = true;
+        [[b, 'BTC'], [e, 'ETH']].forEach(([n, tk]) => {
+          if (n === null) return;
+          if (Number.isNaN(n)) { ok = false; out.missing.push(tk + ' 枚數格式錯誤'); return; }
+          const p = pos(px && px[tk]); if (p == null) { ok = false; out.missing.push(tk + ' 幣價'); return; }
+          usd += n * p;
+        });
+        const fx = pos(px && px.usdRate); if (ok && fx == null) { ok = false; out.missing.push('匯率'); }
+        if (ok) out.cryptoTwd = Math.round(usd * fx);
+      }
+      return out;
+    };
+
     const ExprNumberInput = ({ name, value, onCommit, onEnter, inputRef, className, placeholder }) => {
       const ext = value == null ? '' : String(value);
       const [text, setText] = React.useState(ext);
@@ -2268,6 +2297,39 @@
         document.addEventListener('visibilitychange', onVis);
         return () => { clearInterval(interval); document.removeEventListener('visibilitychange', onVis); };
       }, []);
+
+      /* B 帳戶持有數量 → 自動市值（2026-12-22）。美股現價由 FOS 後端 ?action=usQuotes 提供（唯讀、不需 WRITE_SECRET）；
+         後端尚未部署時回應不是 success → 美股維持缺價提示，手動欄位照常可用。加密用上方每 10 秒更新的 Binance 幣價。 */
+      const [usQuotes, setUsQuotes] = useState(null);
+      const [usQuotesInfo, setUsQuotesInfo] = useState('');
+      const fetchUsQuotes = () => {
+        fetch(GAS_URL_FOS + '?action=usQuotes')
+          .then(res => res.json())
+          .then(d => {
+            if (d && d.success && d.quotes) { setUsQuotes(d.quotes); setUsQuotesInfo(d.time || ''); }
+            else console.warn('[UsQuotes] 後端未回傳美股現價:', d);
+          })
+          .catch(err => console.warn('[UsQuotes] 讀取失敗:', err));
+      };
+      useEffect(() => { fetchUsQuotes(); }, []);
+      const [bQty, setBQty] = useState(() => { const o = {}; Object.keys(B_QTY_KEYS).forEach(k => { o[k] = safeGetStorage(B_QTY_KEYS[k], ''); }); return o; });
+      const handleBQtyChange = (e) => {
+        const { name, value } = e.target;
+        if (!B_QTY_KEYS[name]) return;
+        safeSetStorage(B_QTY_KEYS[name], value);
+        setBQty(prev => ({ ...prev, [name]: value }));
+      };
+      const bPx = { TSLA: usQuotes && usQuotes.TSLA, QLD: usQuotes && usQuotes.QLD, SPCX: usQuotes && usQuotes.SPCX, BTC: liveCrypto.BTC, ETH: liveCrypto.ETH, usdRate: formDataB.usdRate };
+      const bCalc = computeBValues(bQty, bPx);
+      useEffect(() => {
+        const v = computeBValues(bQty, bPx);
+        setFormDataB(p => {
+          let changed = false; const n = { ...p };
+          ['tsla', 'qld', 'spcx'].forEach(k => { if (v[k] != null && String(v[k]) !== String(p[k])) { n[k] = String(v[k]); changed = true; } });
+          if (v.cryptoTwd != null && (String(v.cryptoTwd) !== String(p.btc) || String(p.eth) !== '0')) { n.btc = String(v.cryptoTwd); n.eth = '0'; changed = true; }
+          return changed ? n : p;
+        });
+      }, [bQty, usQuotes, liveCrypto.BTC, liveCrypto.ETH, formDataB.usdRate, formDataB.tsla, formDataB.qld, formDataB.spcx, formDataB.btc, formDataB.eth]);
 
       useEffect(() => { safeSetStorage('fos_radarRange', radarRange); }, [radarRange]);
 
@@ -4304,20 +4366,44 @@
                       </div>
 
                       <div className="grid grid-cols-2 gap-4 border-b border-slate-200 dark:border-slate-700 pb-4">
-                        {[{name:'tsla',label:'TSLA'},{name:'spcx',label:'SPCX'},{name:'qld',label:'QLD'}].map((f, fIdx) => (
+                        {[{name:'tsla',label:'TSLA',q:'qTsla'},{name:'spcx',label:'SPCX',q:'qSpcx'},{name:'qld',label:'QLD',q:'qQld'}].map((f, fIdx) => (
                           <div key={f.name} className="relative">
                             <label className="block text-sm font-bold mb-1 text-slate-500 dark:text-slate-400">{f.label}</label>
+                            <input type="number" inputMode="decimal" name={f.q} value={bQty[f.q]} onChange={handleBQtyChange} className="w-full tech-input font-mono text-sm mb-1.5" placeholder={t('股數', 'Shares')} />
+                            {String(bQty[f.q]).trim() !== '' ? (
+                              <div className="rounded-lg px-3 py-2 bg-sky-50 dark:bg-sky-500/10 border border-sky-200 dark:border-sky-500/30" data-share-auto={f.name}>
+                                <div className="font-mono font-bold text-slate-800 dark:text-slate-100">{bCalc[f.name] != null ? 'US$ ' + bCalc[f.name].toLocaleString('en-US', { maximumFractionDigits: 2 }) : '—'}</div>
+                                <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{bCalc[f.name] != null ? `${bQty[f.q]} ${t('股', 'sh')} × US$ ${bPx[f.label]}` : t('美股現價未取得（後端抓價功能尚未部署或暫時失敗）', 'US price unavailable')}</div>
+                              </div>
+                            ) : (
+                              <>
                             <input type="number" inputMode="decimal" name={f.name} value={formDataB[f.name]} onChange={handleInputBChange} onKeyDown={handleEnterJump(bInputRefs, fIdx + 1)} ref={el => bInputRefs.current[fIdx + 1] = el} className={`w-full tech-input text-lg py-2 font-mono ${aiFields[f.name] ? 'ring-2 ring-violet-400 ring-offset-1 dark:ring-offset-slate-900' : ''}`} placeholder="0" />
                             {aiFields[f.name] && <span className="absolute top-0 right-1 text-sm font-black text-violet-500 bg-violet-100 dark:bg-violet-900/50 px-1.5 py-0.5 rounded-bl-lg rounded-tr-xl">AI</span>}
+                              </>
+                            )}
                           </div>
                         ))}
                         <div className="relative">
                           <label className="block text-sm font-bold mb-1 text-amber-500 dark:text-amber-400">{t('加密貨幣', 'CRYPTO')}</label>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 mb-1.5">
+                            <input type="number" inputMode="decimal" name="qBtc" value={bQty.qBtc} onChange={handleBQtyChange} className="w-full tech-input font-mono text-sm" placeholder={t('BTC 枚', 'BTC')} />
+                            <input type="number" inputMode="decimal" name="qEth" value={bQty.qEth} onChange={handleBQtyChange} className="w-full tech-input font-mono text-sm" placeholder={t('ETH 枚', 'ETH')} />
+                          </div>
+                          {(String(bQty.qBtc).trim() !== '' || String(bQty.qEth).trim() !== '') ? (
+                            <div className="rounded-lg px-3 py-2 bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30" data-share-auto="crypto">
+                              <div className="font-mono font-bold text-slate-800 dark:text-slate-100">{bCalc.cryptoTwd != null ? 'NT$ ' + formatNumber(bCalc.cryptoTwd) : '—'}</div>
+                              <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{bCalc.cryptoTwd != null ? t('（BTC＋ETH）× 匯率，幣價每 10 秒更新', '= (BTC × price + ETH × price) × FX, refreshed every 10s') : t('缺：', 'Missing: ') + bCalc.missing.filter(m => /BTC|ETH|匯率/.test(m)).join('、')}</div>
+                            </div>
+                          ) : (
+                            <>
                           <input type="number" inputMode="decimal" name="crypto" value={cryptoDisplayValue} onChange={handleCryptoChange} onKeyDown={handleEnterJump(bInputRefs, 4)} ref={el => bInputRefs.current[4] = el} className={`w-full tech-input text-lg py-2 font-mono ${(aiFields.eth || aiFields.btc) ? 'ring-2 ring-violet-400 ring-offset-1 dark:ring-offset-slate-900' : 'focus:border-amber-400'}`} placeholder="0" />
                           {(aiFields.eth || aiFields.btc) && <span className="absolute top-0 right-1 text-sm font-black text-violet-500 bg-violet-100 dark:bg-violet-900/50 px-1.5 py-0.5 rounded-bl-lg rounded-tr-xl">AI</span>}
+                            </>
+                          )}
                         </div>
                       </div>
 
+                      <p className="text-xs leading-snug text-slate-400 -mt-2">{t(`填股數／枚數就自動算市值（美股以美元、加密以台幣），留空則照舊手動填金額；數量只存在這台裝置。${usQuotesInfo ? '美股報價時間 ' + usQuotesInfo : ''}`, `Enter shares/coins to auto-value; leave blank to type amounts. Quantities are stored on this device only.`)}</p>
                       {/* v15.3 §9.2 雙引擎成本（台幣）：存 B 帳戶時一併送出，後端 H2／I2 為唯一來源 */}
                       <div data-testid="engine-cost-inputs" className="space-y-2">
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

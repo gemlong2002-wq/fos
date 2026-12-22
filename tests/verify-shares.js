@@ -12,7 +12,7 @@ let fail = 0, count = 0;
 const chk = (n, a, e) => { count++; const ok = JSON.stringify(a) === JSON.stringify(e); if (!ok) fail++; console.log('   ', n.padEnd(34), '預期', JSON.stringify(e).padStart(16), '實際', JSON.stringify(a).padStart(16), ok ? '✓' : '✗'); };
 const from = H.indexOf('    const SHARE_KEYS'), to = H.indexOf('    const ExprNumberInput');
 if (from < 0 || to < 0) { console.log('找不到 computeShareValues'); process.exit(1); }
-const M = eval(H.slice(from, to) + '; ({ computeShareValues, SHARE_KEYS })');
+const M = eval(H.slice(from, to) + '; ({ computeShareValues, SHARE_KEYS, computeBValues, B_QTY_KEYS })');
 const PX = { price0050: '180.5', price00733: '52.3', price00675L: '85.2', price00631L: '120' };
 
 console.log('【基本換算】');
@@ -40,6 +40,22 @@ chk('零股 123 股（四捨五入到元）', M.computeShareValues({ s0050: '123
 
 console.log('【設定】');
 chk('localStorage key（股數用新 key，不沿用張數 key）', Object.values(M.SHARE_KEYS), ['fos_qty_0050', 'fos_qty_00733', 'fos_qty_00675L', 'fos_qty_00631L', 'fos_p1_other']);
+
+console.log('【B 帳戶：美股股數、加密枚數】');
+/* 手算：TSLA 10 股 × 250.5 = 2,505；QLD 100 × 95.25 = 9,525；SPCX 3 × 33.333 = 99.999 → 100.00
+   加密：(0.05 BTC × 90,000 + 1.5 ETH × 3,000) × 32 = (4,500 + 4,500) × 32 = 288,000 */
+const BPX = { TSLA: 250.5, QLD: 95.25, SPCX: 33.333, BTC: 90000, ETH: 3000, usdRate: '32' };
+const bv = M.computeBValues({ qTsla: '10', qQld: '100', qSpcx: '3', qBtc: '0.05', qEth: '1.5' }, BPX);
+chk('TSLA 美元市值', bv.tsla, 2505);
+chk('QLD 美元市值', bv.qld, 9525);
+chk('SPCX 四捨五入到分', bv.spcx, 100);
+chk('加密台幣市值', bv.cryptoTwd, 288000);
+chk('只填 BTC', M.computeBValues({ qBtc: '0.1' }, BPX).cryptoTwd, 288000);
+chk('全空 → 皆 null', JSON.stringify(M.computeBValues({}, BPX)), JSON.stringify({ tsla: null, qld: null, spcx: null, cryptoTwd: null, missing: [] }));
+chk('美股後端未部署 → 缺 TSLA 現價', M.computeBValues({ qTsla: '1' }, { usdRate: '32' }).missing, ['TSLA 現價']);
+chk('幣價未到 → 加密 null', M.computeBValues({ qEth: '1' }, { ETH: 0, usdRate: '32' }).cryptoTwd, null);
+chk('缺匯率 → 加密 null', M.computeBValues({ qBtc: '1' }, { BTC: 90000, usdRate: '' }).missing, ['匯率']);
+chk('數量 key', Object.values(M.B_QTY_KEYS), ['fos_qty_tsla', 'fos_qty_qld', 'fos_qty_spcx', 'fos_qty_btc', 'fos_qty_eth']);
 
 console.log(`\n斷言 ${count} 條，失敗 ${fail} 條`);
 console.log(fail ? '>>> 有失敗' : '>>> 全部通過');

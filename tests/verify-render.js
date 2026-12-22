@@ -87,6 +87,7 @@ const chk = (n, ok, detail) => { count++; if (!ok) fail++; console.log('   ', n.
       if (/api\.binance\.us/.test(url)) return json(route, { symbol: 'X', price: '50000', priceChangePercent: '0' });
       if (/script\.google(usercontent)?\.com/.test(url)) {
         const q = new URL(url).searchParams.get('action');
+        if (q === 'usQuotes') return json(route, { success: true, quotes: { TSLA: 250.5, QLD: 95.25, SPCX: 33.333 }, sources: {}, time: '2026-12-22 05:00' });
         if (q === 'etfQuotes') return json(route, { success: true, date: '20261222', quotes: { '0050': 180.5, '00733': 52.3, '00675L': 85.2, '00631L': 120 }, sources: {} });
         if (q) return json(route, { success: false });                       // ?action=marketIndex 等
         let body = {}; try { body = JSON.parse(req.postData() || '{}'); } catch (e) {}
@@ -126,6 +127,22 @@ const chk = (n, ok, detail) => { count++; if (!ok) fail++; console.log('   ', n.
       await s0050.fill(''); await page.waitForTimeout(300);
       chk('清空股數 → 回到手動市值輸入', await page.locator('input[name="c0050"]').count() > 0);
     } else chk('找得到 0050 股數輸入框', false);
+    // B 帳戶：美股股數、加密枚數
+    const bTab = page.locator('button', { hasText: /^B$/ }).first();
+    if (await bTab.count()) {
+      await bTab.click().catch(() => {}); await page.waitForTimeout(400);
+      const qT = page.locator('input[name="qTsla"]').first();
+      if (await qT.count()) {
+        await qT.fill('10'); await page.locator('input[name="qBtc"]').fill('0.1'); await page.waitForTimeout(800);
+        const tTxt = await page.locator('[data-share-auto="tsla"]').first().innerText().catch(() => '');
+        chk('TSLA 10 股 → US$ 2,505', /2,505/.test(tTxt), JSON.stringify(tTxt.slice(0, 50)));
+        const cTxt = await page.locator('[data-share-auto="crypto"]').first().innerText().catch(() => '');
+        chk('BTC 0.1 枚 → 自動算出台幣', /NT\$\s?[\d,]+/.test(cTxt), JSON.stringify(cTxt.slice(0, 50)));
+        await qT.fill(''); await page.locator('input[name="qBtc"]').fill(''); await page.waitForTimeout(300);
+        chk('清空數量 → 回到手動金額', await page.locator('input[name="tsla"]').count() > 0 && await page.locator('input[name="crypto"]').count() > 0);
+      } else chk('找得到 TSLA 股數輸入框', false);
+      const aTab = page.locator('button', { hasText: /^A$/ }).first(); if (await aTab.count()) await aTab.click().catch(() => {});
+    }
     const assetTab = page.locator('button', { hasText: '總資產' }).first();
     if (await assetTab.count()) { await assetTab.click().catch(() => {}); await page.waitForTimeout(500); }
 
