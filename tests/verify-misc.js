@@ -289,6 +289,15 @@ async function runInjectScenario(aBehavior, bBehavior, initialDone) {
   chk('新增預設：2026-12 登記 → 2027-01', inst.def(new Date(2026, 11, 2)), '2027-01');
   chk('舊項目預填：本月 2026-12、已繳 5 → 2026-08', inst.from(5, new Date(2026, 11, 2)), '2026-08');
   console.log('');
+  // ---------- 大盤指數回應檢查（2026-12-22）----------
+  console.log('【大盤指數】後端回 success:true 但 index 無效時，視同沒抓到');
+  const pmi = eval(slice('const parseMarketIndex', 'return Number.isFinite(n) && n > 0 ? n : null; };') + 'return Number.isFinite(n) && n > 0 ? n : null; }; parseMarketIndex');
+  chk('正常值', pmi({ success: true, index: 23456.78 }), 23456.78);
+  chk('index 為 null（證交所回 -）', pmi({ success: true, index: null }), null);
+  chk('index 為 0', pmi({ success: true, index: 0 }), null);
+  chk('success:false', pmi({ success: false, index: 20000 }), null);
+  chk('空回應', pmi(null), null);
+  chk('抓取流程有使用檢查', /const idx = parseMarketIndex\(data\); if \(idx !== null\)/.test(H), true);
   console.log(fail === 0 ? '>>> 全部通過' : '>>> ' + fail + ' 組失敗');
   process.exit(fail === 0 ? 0 : 1);
 })();
