@@ -87,7 +87,8 @@ const chk = (n, ok, detail) => { count++; if (!ok) fail++; console.log('   ', n.
       if (/api\.binance\.us/.test(url)) return json(route, { symbol: 'X', price: '50000', priceChangePercent: '0' });
       if (/script\.google(usercontent)?\.com/.test(url)) {
         const q = new URL(url).searchParams.get('action');
-        if (q) return json(route, { success: false });                       // ?action=etfQuotes / marketIndex
+        if (q === 'etfQuotes') return json(route, { success: true, date: '20261222', quotes: { '0050': 180.5, '00733': 52.3, '00675L': 85.2, '00631L': 120 }, sources: {} });
+        if (q) return json(route, { success: false });                       // ?action=marketIndex 等
         let body = {}; try { body = JSON.parse(req.postData() || '{}'); } catch (e) {}
         const action = body.action;
         if (url.includes(ID.amber)) return json(route, amberMock(action));
@@ -113,6 +114,20 @@ const chk = (n, ok, detail) => { count++; if (!ok) fail++; console.log('   ', n.
     }
     const textLen = await page.evaluate(() => (document.getElementById('root') || document.body).innerText.length);
     chk('三個分頁切換後畫面仍有內容', textLen > 500, 'innerText ' + textLen);
+
+    // 持股張數 → 自動市值（FOS BOSS 頁 A 輸入）
+    const fosTab = page.locator('button', { hasText: 'FOS' }).first();
+    if (await fosTab.count()) { await fosTab.click().catch(() => {}); await page.waitForTimeout(500); }
+    const s0050 = page.locator('input[name="s0050"]').first();
+    if (await s0050.count()) {
+      await s0050.fill('10'); await page.waitForTimeout(600);
+      const txt = await page.locator('[data-share-auto="0050"]').first().innerText().catch(() => '');
+      chk('0050 填 10 張 → 自動市值 1,805,000', /1,805,000/.test(txt), JSON.stringify(txt.slice(0, 60)));
+      await s0050.fill(''); await page.waitForTimeout(300);
+      chk('清空張數 → 回到手動市值輸入', await page.locator('input[name="c0050"]').count() > 0);
+    } else chk('找得到 0050 張數輸入框', false);
+    const assetTab = page.locator('button', { hasText: '總資產' }).first();
+    if (await assetTab.count()) { await assetTab.click().catch(() => {}); await page.waitForTimeout(500); }
 
     const toggle = page.locator('[data-pnl-card] button', { hasText: '▼' }).first();
     if (await toggle.count()) { await toggle.click(); await page.waitForTimeout(800); }
