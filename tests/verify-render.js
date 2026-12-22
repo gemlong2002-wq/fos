@@ -115,17 +115,17 @@ const chk = (n, ok, detail) => { count++; if (!ok) fail++; console.log('   ', n.
     const textLen = await page.evaluate(() => (document.getElementById('root') || document.body).innerText.length);
     chk('三個分頁切換後畫面仍有內容', textLen > 500, 'innerText ' + textLen);
 
-    // 持股張數 → 自動市值（FOS BOSS 頁 A 輸入）
+    // 持股股數 → 自動市值（FOS BOSS 頁 A 輸入）
     const fosTab = page.locator('button', { hasText: 'FOS' }).first();
     if (await fosTab.count()) { await fosTab.click().catch(() => {}); await page.waitForTimeout(500); }
     const s0050 = page.locator('input[name="s0050"]').first();
     if (await s0050.count()) {
-      await s0050.fill('10'); await page.waitForTimeout(600);
+      await s0050.fill('10000'); await page.waitForTimeout(600);
       const txt = await page.locator('[data-share-auto="0050"]').first().innerText().catch(() => '');
-      chk('0050 填 10 張 → 自動市值 1,805,000', /1,805,000/.test(txt), JSON.stringify(txt.slice(0, 60)));
+      chk('0050 填 10000 股 → 自動市值 1,805,000', /1,805,000/.test(txt), JSON.stringify(txt.slice(0, 60)));
       await s0050.fill(''); await page.waitForTimeout(300);
-      chk('清空張數 → 回到手動市值輸入', await page.locator('input[name="c0050"]').count() > 0);
-    } else chk('找得到 0050 張數輸入框', false);
+      chk('清空股數 → 回到手動市值輸入', await page.locator('input[name="c0050"]').count() > 0);
+    } else chk('找得到 0050 股數輸入框', false);
     const assetTab = page.locator('button', { hasText: '總資產' }).first();
     if (await assetTab.count()) { await assetTab.click().catch(() => {}); await page.waitForTimeout(500); }
 
