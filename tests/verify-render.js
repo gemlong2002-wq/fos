@@ -66,6 +66,7 @@ const installRoutes = async (page, mocks, calls, blocked) => {
       if (/api\.binance\.us/.test(url)) return json(route, { symbol: 'X', price: '50000', priceChangePercent: '0' });
       if (/script\.google(usercontent)?\.com/.test(url)) {
         const q = new URL(url).searchParams.get('action');
+        if (calls && q) calls.push({ action: 'GET:' + q });
         if (q === 'usQuotes') return json(route, { success: true, quotes: { TSLA: 250.5, QLD: 95.25, SPCX: 33.333 }, sources: {}, time: '2026-12-22 05:00' });
         if (q === 'etfQuotes') return json(route, { success: true, date: '20261222', quotes: { '0050': 180.5, '00733': 52.3, '00675L': 85.2, '00631L': 120 }, sources: {} });
         if (q) return json(route, { success: false });                       // ?action=marketIndex 等
@@ -243,6 +244,37 @@ const chk = (n, ok, detail) => { count++; if (!ok) fail++; console.log('   ', n.
     const rows2 = assetRows.concat([{ _rowIndex: 900, 日期: '2026/12/22', 台股: 1, 美股: 1, 加密貨幣: 1, 總資產: 3, 備註: '' }]);
     const r2 = await runAuto('②', rows2);
     chk('ASSET 今天已有紀錄 → 不跳卡片、不寫入', !r2.seen.inject && !r2.calls.some(c => c.action === 'addEntry' || c.action === 'saveFOSData'), r2.calls.map(c => c.action).join(','));
+  }
+  /* ③ 收盤後自動重抓（2026-12-22 巡檢）：早上 10:00 打開 → 不跳卡片；App 留著到 14:05 回到畫面 → 重抓報價、跳卡片① */
+  {
+    const calls = [];
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, timezoneId: 'Asia/Taipei' });
+    const page = await ctx.newPage();
+    page.on('pageerror', e => errors.push(`[收盤重抓] ${e.message}`));
+    await page.clock.setFixedTime(new Date('2026-12-22T10:00:00+08:00'));
+    await page.addInitScript(() => { try { localStorage.setItem('fos_qty_0050', '1000'); localStorage.setItem('fos_qty_tsla', '10'); localStorage.setItem('fos_qty_btc', '0.1'); localStorage.setItem('fos_usdRate', '32'); } catch (e) {} });
+    await installRoutes(page, { fos: (a) => (/^save/.test(a) ? { success: true } : fosMock(a)), amber: amberMock }, calls, blocked);
+    await page.goto(ORIGIN, { waitUntil: 'domcontentloaded' });
+    const pw = page.locator('input[type="password"]').first();
+    await pw.waitFor({ timeout: 30000 }).catch(() => {});
+    if (await pw.count() > 0) { await pw.fill('render-test'); await pw.press('Enter'); }
+    await page.waitForSelector('[data-pnl-card]', { timeout: 30000 }).catch(() => {});
+    await page.waitForTimeout(5000);
+    const cardAt10 = await page.locator('[data-daily-confirm]').count();
+    const etfBefore = calls.filter(c => c.action === 'GET:etfQuotes').length;
+    const dashBefore = calls.filter(c => c.action === 'getDashboardData').length;
+    await page.clock.setFixedTime(new Date('2026-12-22T14:05:00+08:00'));
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await page.waitForSelector('[data-daily-confirm="inject"]', { timeout: 20000 }).catch(() => {});
+    const cardAt14 = await page.locator('[data-daily-confirm="inject"]').count();
+    const etfAfter = calls.filter(c => c.action === 'GET:etfQuotes').length;
+    const usAfter = calls.filter(c => c.action === 'GET:usQuotes').length;
+    const dashAfter = calls.filter(c => c.action === 'getDashboardData').length;
+    await ctx.close();
+    chk('10:00 打開不跳卡片', cardAt10 === 0);
+    chk('14:05 回到畫面 → 重抓台股、美股報價', etfAfter > etfBefore && usAfter >= 2, `etf ${etfBefore}→${etfAfter} us ${usAfter}`);
+    chk('14:05 回到畫面 → 重讀 ASSET 判斷今天有無紀錄', dashAfter > dashBefore, `dash ${dashBefore}→${dashAfter}`);
+    chk('重抓後跳出卡片①', cardAt14 === 1);
   }
   await browser.close();
 
