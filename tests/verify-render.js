@@ -309,6 +309,37 @@ const chk = (n, ok, detail) => { count++; if (!ok) fail++; console.log('   ', n.
     chk('找得到現金護城河輸入框', found);
     chk('輸入後立刻關頁 → 立即補送最新值且只送一次', early === 1 && sent.length === 1 && JSON.stringify(sent[0].args || []).startsWith('[123456'), JSON.stringify(sent.map(c => c.args)));
   }
+  /* ⑤ ASSET 每日紀錄後的呈現（2026-12-22）：資料庫每年預設只列每月最後一筆、可切全部；軌跡圖改時間區間 */
+  {
+    const dense = [];
+    for (let m = 1; m <= 12; m++) for (const d of [3, 12, 24]) { const t = 1000000 + m * 10000 + d; dense.push({ _rowIndex: dense.length + 2, 日期: `2026/${String(m).padStart(2, '0')}/${d}`, 台股: t, 美股: 0, 加密貨幣: 0, 總資產: t, 備註: '' }); }
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const page = await ctx.newPage();
+    page.on('pageerror', e => errors.push(`[資料庫呈現] ${e.message}`));
+    await page.addInitScript(() => { const d = new Date(); try { localStorage.setItem('fos_daily_confirm_skip', d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0')); } catch (e) {} });
+    await installRoutes(page, { fos: fosMock, amber: (a) => (a === 'getDashboardData' ? dense : { status: 'mock-none' }) }, null, blocked);
+    await page.goto(ORIGIN, { waitUntil: 'domcontentloaded' });
+    const pw = page.locator('input[type="password"]').first();
+    await pw.waitFor({ timeout: 30000 }).catch(() => {});
+    if (await pw.count() > 0) { await pw.fill('render-test'); await pw.press('Enter'); }
+    await page.waitForSelector('[data-pnl-card]', { timeout: 30000 }).catch(() => {});
+    await page.waitForTimeout(1500);
+    const opts = await page.locator('select option').allInnerTexts().catch(() => []);
+    const yearBtn = page.locator('button:visible', { hasText: /^2026/ }).first();
+    if (await yearBtn.count()) { await yearBtn.click().catch(() => {}); await page.waitForTimeout(600); }
+    const bar = page.locator('[data-archive-view]').first();
+    const mode1 = await bar.getAttribute('data-archive-view').catch(() => null);
+    const rows1 = await page.locator('[data-archive-view] + table tbody tr').count().catch(() => 0);
+    const cnt = await page.locator('[data-month-count]').first().innerText().catch(() => '');
+    await page.locator('[data-archive-view] button', { hasText: '全部' }).first().click().catch(() => {});
+    await page.waitForTimeout(500);
+    const mode2 = await page.locator('[data-archive-view]').first().getAttribute('data-archive-view').catch(() => null);
+    const rows2 = await page.locator('[data-archive-view] + table tbody tr').count().catch(() => 0);
+    await ctx.close();
+    chk('軌跡圖選單有「近 3 個月／近 1 年／全部」', ['近 3 個月', '近 1 年', '全部'].every(o => opts.includes(o)), JSON.stringify(opts.slice(0, 12)));
+    chk('資料庫預設每月最後一筆（12 列、標本月 3 筆）', mode1 === 'month' && rows1 === 12 && /本月 3 筆/.test(cnt), `${mode1} ${rows1} ${cnt}`);
+    chk('切「全部」→ 逐筆列出（30 列起）', mode2 === 'all' && rows2 === 30, `${mode2} ${rows2}`);
+  }
   await browser.close();
 
   console.log('【錯誤彙整】');

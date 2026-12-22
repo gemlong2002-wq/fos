@@ -447,7 +447,7 @@
     const { useState, useEffect, useRef, useMemo, Fragment } = React;
 
     // 網頁版本時間：每次改版務必手動更新（不是頁面載入時間，是程式碼最後修改時間）
-    const APP_VERSION = '2026/12/22 22:38';
+    const APP_VERSION = '2026/12/22 22:57';
 
     /* ===================================================================
        共用工具
@@ -8084,6 +8084,8 @@ Build the wall first. Attack second.`)}
       })).filter(r => Number.isFinite(r.ts) && Number.isFinite(r.total)).sort((x, y) => x.ts - y.ts || x.i - y.i);
       const endOf = new Map();               // ym → 當月最後一筆總資產（已排序，後蓋前）
       assets.forEach(r => endOf.set(ymOf(r.ts), r.total));
+      // 2026-12-22 Boss：開始記錄之前的月份不顯示「無紀錄」，範圍從第一筆紀錄的月份起算
+      if (assets.length) { const firstK = ymOf(assets[0].ts); if (firstK > from) from = Math.min(firstK, to); }
       let prev = null;
       endOf.forEach((total, k) => { if (k < from && (!prev || k > prev.k)) prev = { k, total }; });
       const months = [];
@@ -8483,7 +8485,11 @@ Build the wall first. Attack second.`)}
         const [isSubmitting, setIsSubmitting] = useState(false);
         const [expandedYears, setExpandedYears] = useState({});
         const [visibleRows, setVisibleRows] = useState({});
-        const [chartFilter, setChartFilter] = useState('last20');
+        // 2026-12-22：每日紀錄後清單變長 → 每年預設只列「每月最後一筆」，按「全部」才逐筆列出
+        const [archiveAllYears, setArchiveAllYears] = useState({});
+        // 2026-12-22：每日紀錄後「Last 20」只剩近 20 天，改以時間區間為單位（近 3 個月／近 1 年／全部／各年度）
+        const [chartFilter, setChartFilter] = useState(() => { const v = safeGetStorage('fos_chart_range', '3m'); return v === 'last20' ? '3m' : v; });
+        useEffect(() => { safeSetStorage('fos_chart_range', chartFilter); }, [chartFilter]);
         const [dataSource, setDataSource] = useState('total');
         const [editingRow, setEditingRow] = useState(null);
         const [editFormData, setEditFormData] = useState({});
@@ -8716,7 +8722,13 @@ Build the wall first. Attack second.`)}
                 const gradient = ctx.createLinearGradient(0, 0, 0, 400);
                 gradient.addColorStop(0, isDark ? 'rgba(245, 158, 11, 0.3)' : 'rgba(14, 165, 233, 0.3)');
                 gradient.addColorStop(1, isDark ? 'rgba(245, 158, 11, 0.0)' : 'rgba(14, 165, 233, 0.0)');
-                let filteredChartData = chartFilter === 'last20' ? data.slice(-20) : chartFilter === 'all' ? data : data.filter(d => {
+                const rangeMonths = chartFilter === '3m' ? 3 : chartFilter === '1y' ? 12 : null;
+                let filteredChartData;
+                if (rangeMonths) {
+                    const cut = new Date(); cut.setHours(0, 0, 0, 0); cut.setMonth(cut.getMonth() - rangeMonths);
+                    filteredChartData = data.filter(d => { const t = parseYMD(d.日期); return t && t.getTime() >= cut.getTime(); });
+                    if (filteredChartData.length < 2) filteredChartData = data.slice(-20);   // 區間內不到 2 筆就退回最近 20 筆，避免空圖
+                } else filteredChartData = chartFilter === 'all' ? data : data.filter(d => {
                     let y = d.日期 instanceof Date ? String(d.日期.getFullYear()) : String(d.日期).substring(0, 4);
                     return y === chartFilter;
                 });
@@ -8741,8 +8753,8 @@ Build the wall first. Attack second.`)}
                     maByRowIndex[item._rowIndex] = entry;
                 });
 
-                const isYearFilter = chartFilter !== 'last20' && chartFilter !== 'all';
-                const maConfig = chartFilter === 'last20'
+                const isYearFilter = chartFilter !== '3m' && chartFilter !== 'all';   // 含「近 1 年」：月線＋季線
+                const maConfig = chartFilter === '3m'
                     ? [{ key: 'ma7', label: '週線 W7', color: isDarkForMa => isDarkForMa ? '#f472b6' : '#ec4899', dash: [] }]
                     : isYearFilter
                     ? [
@@ -9816,7 +9828,7 @@ Build the wall first. Attack second.`)}
                     </div>
 
                     <div className="glass-card p-8 rounded-2xl lg:col-span-2 flex flex-col stagger-2 shadow-lg border border-slate-200 dark:border-transparent">
-                        <div className="flex flex-wrap justify-between items-center gap-3 mb-8 relative z-10 min-w-0"><h3 className="text-2xl font-mono text-slate-800 dark:text-amber-600 uppercase tracking-widest font-extrabold vibe-hover-text">軌跡 Trajectory</h3><div className="flex flex-wrap items-center gap-3 min-w-0"><select value={dataSource} onChange={(e) => setDataSource(e.target.value)} className="bg-white border-2 border-slate-200 text-slate-700 text-base sm:text-lg font-mono rounded-lg px-3 sm:px-4 py-2 max-w-full outline-none relative z-10 font-bold focus:border-cyan-500 focus:ring-4 focus:ring-cyan-500/10 transition-all cyber-select"><option value="total">總資產 ASSET</option><option value="tw">台股 TW</option><option value="us">美股 US</option><option value="crypto">加密 CRYPTO</option></select><select value={chartFilter} onChange={(e) => setChartFilter(e.target.value)} className="bg-white border-2 border-slate-200 text-slate-700 text-base sm:text-lg font-mono rounded-lg px-3 sm:px-4 py-2 max-w-full outline-none relative z-10 font-bold focus:border-cyan-500 focus:ring-4 focus:ring-cyan-500/10 transition-all cyber-select"><option value="last20">Last 20</option><option value="all">All Time</option>{sortedYears.map(y => <option key={"chart-opt-" + y} value={y}>{y}</option>)}</select></div></div>
+                        <div className="flex flex-wrap justify-between items-center gap-3 mb-8 relative z-10 min-w-0"><h3 className="text-2xl font-mono text-slate-800 dark:text-amber-600 uppercase tracking-widest font-extrabold vibe-hover-text">軌跡 Trajectory</h3><div className="flex flex-wrap items-center gap-3 min-w-0"><select value={dataSource} onChange={(e) => setDataSource(e.target.value)} className="bg-white border-2 border-slate-200 text-slate-700 text-base sm:text-lg font-mono rounded-lg px-3 sm:px-4 py-2 max-w-full outline-none relative z-10 font-bold focus:border-cyan-500 focus:ring-4 focus:ring-cyan-500/10 transition-all cyber-select"><option value="total">總資產 ASSET</option><option value="tw">台股 TW</option><option value="us">美股 US</option><option value="crypto">加密 CRYPTO</option></select><select value={chartFilter} onChange={(e) => setChartFilter(e.target.value)} className="bg-white border-2 border-slate-200 text-slate-700 text-base sm:text-lg font-mono rounded-lg px-3 sm:px-4 py-2 max-w-full outline-none relative z-10 font-bold focus:border-cyan-500 focus:ring-4 focus:ring-cyan-500/10 transition-all cyber-select"><option value="3m">近 3 個月</option><option value="1y">近 1 年</option><option value="all">全部</option>{sortedYears.map(y => <option key={"chart-opt-" + y} value={y}>{y}</option>)}</select></div></div>
                         <div className="flex mb-6 relative z-10">
                             <button type="button" onClick={() => setReplaySnapshot(data)}
                                     className="w-full md:w-auto px-6 py-3 rounded-xl font-mono font-bold text-base tracking-widest border-2 border-slate-300 dark:border-amber-600/60 bg-white dark:bg-black/40 text-slate-800 dark:text-amber-400 hover:border-cyan-500 dark:hover:border-amber-400 transition-all shadow-sm">
@@ -9876,7 +9888,21 @@ Build the wall first. Attack second.`)}
                             const currentYearData = groupedRecords[year];
                             const isOpen = expandedYears[year];
                             const limit = visibleRows[year] || 30;
-                            const renderedData = currentYearData.slice(0, limit);
+                            const showAllRows = !!archiveAllYears[year];
+                            const monthKeyOf = (item) => formatYMD(item.日期).replace(/\D/g, '').slice(0, 6);
+                            // 當月逐筆彙總：筆數＋當月 vs 大盤複利超額（與年度超額同一套排除本金進出規則）
+                            const monthAgg = {};
+                            currentYearData.forEach(item => {
+                                const k = monthKeyOf(item);
+                                const g = monthAgg[k] || (monthAgg[k] = { n: 0, myF: 1, bmF: 1, cnt: 0 });
+                                g.n++;
+                                if (item.bmAlpha == null || item.bmAlpha === '' || item.bmMix == null || item.bmMix === '') return;
+                                const a = Number(item.bmAlpha), m = Number(item.bmMix);
+                                if (EXCLUDED_CAPITAL_DATES.has(String(item.日期).trim()) || Math.abs(a + m) > CAPITAL_FLOW_THRESHOLD) return;
+                                g.myF *= (1 + (a + m) / 100); g.bmF *= (1 + m / 100); g.cnt++;
+                            });
+                            const monthEndData = (() => { const seen = new Set(); return currentYearData.filter(item => { const k = monthKeyOf(item); if (seen.has(k)) return false; seen.add(k); return true; }); })();
+                            const renderedData = showAllRows ? currentYearData.slice(0, limit) : monthEndData;
 
                             const startRecord = currentYearData[currentYearData.length - 1];
                             const endRecord = currentYearData[0];
@@ -9987,6 +10013,13 @@ Build the wall first. Attack second.`)}
                                     </button>
                                     {isOpen && (
                                         <div className="overflow-x-auto border-t border-slate-200 dark:border-amber-500/20">
+                                            {monthEndData.length < currentYearData.length && (
+                                                <div className="flex items-center gap-3 px-6 py-4 bg-slate-50 dark:bg-black/40 border-b border-slate-200 dark:border-amber-500/10" data-archive-view={showAllRows ? 'all' : 'month'}>
+                                                    <span className="text-base font-mono text-slate-500 dark:text-amber-600/80">顯示</span>
+                                                    <button type="button" onClick={() => setArchiveAllYears(prev => ({ ...prev, [year]: false }))} className={"px-4 py-2 rounded-lg text-base font-bold font-mono border " + (!showAllRows ? "bg-slate-800 text-white border-slate-800 dark:bg-amber-500 dark:text-black dark:border-amber-500" : "border-slate-300 text-slate-600 dark:border-amber-500/30 dark:text-amber-400")}>每月最後一筆（{monthEndData.length}）</button>
+                                                    <button type="button" onClick={() => setArchiveAllYears(prev => ({ ...prev, [year]: true }))} className={"px-4 py-2 rounded-lg text-base font-bold font-mono border " + (showAllRows ? "bg-slate-800 text-white border-slate-800 dark:bg-amber-500 dark:text-black dark:border-amber-500" : "border-slate-300 text-slate-600 dark:border-amber-500/30 dark:text-amber-400")}>全部（{currentYearData.length}）</button>
+                                                </div>
+                                            )}
                                             <table className="w-full text-left whitespace-nowrap"><thead className="bg-slate-100 dark:bg-black/60"><tr><th className="p-6 text-xl font-mono text-slate-600 dark:text-amber-700">Date</th><th className="p-6 text-xl font-mono text-slate-600 dark:text-amber-700">TW</th><th className="p-6 text-xl font-mono text-slate-600 dark:text-amber-700">US</th><th className="p-6 text-xl font-mono text-slate-600 dark:text-amber-700">Crypto</th><th className="p-6 text-xl font-mono text-slate-600 dark:text-amber-700">YTD Δ</th><th className="p-6 text-xl font-mono text-slate-600 dark:text-amber-700">vs大盤</th><th className="p-6 text-xl font-mono text-slate-800 dark:text-amber-300 font-extrabold">Total Asset</th><th className="p-6 text-xl font-mono text-slate-600 dark:text-amber-700">Action</th></tr></thead>
                                                 <tbody>
                                                     {renderedData.map((item) => {
@@ -10006,12 +10039,18 @@ Build the wall first. Attack second.`)}
                                                                     <React.Fragment><td className="p-4"><input name="date" value={editFormData.date} onChange={handleEditChange} className="w-40 px-4 py-3 text-xl rounded font-mono font-bold border-slate-300" /></td><td className="p-4"><input type="number" name="twStock" value={editFormData.twStock} onChange={handleEditChange} className="w-40 md:w-48 px-4 py-3 text-xl rounded font-mono font-bold border-slate-300" /></td><td className="p-4"><input type="number" name="usStock" value={editFormData.usStock} onChange={handleEditChange} className="w-40 md:w-48 px-4 py-3 text-xl rounded font-mono font-bold border-slate-300" /></td><td className="p-4"><input type="number" name="crypto" value={editFormData.crypto} onChange={handleEditChange} className="w-40 md:w-48 px-4 py-3 text-xl rounded font-mono font-bold border-slate-300" /></td><td className="p-4 text-xl text-slate-400 font-mono font-bold">--</td><td className="p-4 text-xl text-slate-400 font-mono font-bold">--</td><td className="p-4 text-xl text-slate-400 font-mono font-bold">--</td><td className="p-4 space-x-4"><button onClick={() => saveEdit(item._rowIndex)} disabled={writeLocked} title={writeLocked ? WRITE_LOCK_HINT : undefined} className="text-xl px-4 py-2 bg-slate-800 text-white rounded font-mono font-bold hover:bg-slate-700 transition-colors shadow disabled:opacity-40 disabled:cursor-not-allowed">SAVE</button><button onClick={() => setEditingRow(null)} className="text-xl px-4 py-2 border-2 border-slate-300 text-slate-600 rounded font-mono font-bold hover:bg-slate-100 transition-colors">CANCEL</button></td></React.Fragment>
                                                                 ) : (
                                                                     <React.Fragment>
-                                                                        <td className="p-6 text-2xl font-mono text-slate-800 dark:text-amber-600 font-bold">{formatYMD(item.日期)}</td>
+                                                                        <td className="p-6 text-2xl font-mono text-slate-800 dark:text-amber-600 font-bold">{formatYMD(item.日期)}{!showAllRows && (monthAgg[monthKeyOf(item)] || {}).n > 1 && <span className="ml-2 text-sm font-bold text-slate-400 dark:text-amber-700" data-month-count>本月 {monthAgg[monthKeyOf(item)].n} 筆</span>}</td>
                                                                         <td className="p-6"><YtdAssetCell currentVal={item.台股} baseVal={baseTW} isBase={isBase} /></td>
                                                                         <td className="p-6"><YtdAssetCell currentVal={item.美股} baseVal={baseUS} isBase={isBase} /></td>
                                                                         <td className="p-6"><YtdAssetCell currentVal={item.加密貨幣} baseVal={baseCR} isBase={isBase} /></td>
                                                                         <td className="p-6 text-2xl font-extrabold font-mono">{isBase ? <span className="text-slate-400 dark:text-amber-700/50">BASE</span> : <span className={ytdGrowth >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}>{ytdGrowth >= 0 ? <span>▲ +</span> : <span>▼ </span>}{ytdGrowth.toFixed(2)}%</span>}</td>
-                                                                        <td className="p-6 text-2xl font-extrabold font-mono">{item.bmAlpha == null ? (
+                                                                        <td className="p-6 text-2xl font-extrabold font-mono">{(!showAllRows && (monthAgg[monthKeyOf(item)] || {}).n > 1) ? (() => {
+                                                                            // 每月模式：顯示當月逐筆複利後的 vs 大盤超額（不是只有最後一天）
+                                                                            const g = monthAgg[monthKeyOf(item)];
+                                                                            if (!g.cnt) return <span className="text-slate-300 dark:text-slate-600">—</span>;
+                                                                            const ex = (g.myF / g.bmF - 1) * 100;
+                                                                            return <span title="當月逐筆複利 vs 大盤超額" className={"px-3 py-1 rounded-lg inline-flex items-center gap-1 " + (ex >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400")}>{ex >= 0 ? '+' : ''}{ex.toFixed(2)}%<span className="text-sm opacity-70">月</span></span>;
+                                                                        })() : item.bmAlpha == null ? (
                                                                             <span className="text-slate-300 dark:text-slate-600">—</span>
                                                                         ) : (() => {
                                                                             const a = Number(item.bmAlpha);
@@ -10045,7 +10084,7 @@ Build the wall first. Attack second.`)}
                                                     })}
                                                 </tbody>
                                             </table>
-                                            {limit < currentYearData.length && <div className="p-6 bg-slate-50 dark:bg-black/40 text-center border-t border-slate-200 dark:border-transparent"><button onClick={() => loadMoreRows(year)} className="text-xl font-mono text-slate-500 dark:text-amber-500 font-extrabold tracking-widest hover:text-cyan-600 dark:hover:text-amber-300 transition-colors outline-none vibe-hover-text">[ LOAD_MORE_DATA ]</button></div>}
+                                            {showAllRows && limit < currentYearData.length && <div className="p-6 bg-slate-50 dark:bg-black/40 text-center border-t border-slate-200 dark:border-transparent"><button onClick={() => loadMoreRows(year)} className="text-xl font-mono text-slate-500 dark:text-amber-500 font-extrabold tracking-widest hover:text-cyan-600 dark:hover:text-amber-300 transition-colors outline-none vibe-hover-text">[ LOAD_MORE_DATA ]</button></div>}
                                         </div>
                                     )}
                                 </div>

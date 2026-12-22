@@ -81,9 +81,10 @@ chk('2026-01 跨年損益', c['2026-01'].pnl + '/' + c['2026-01'].spanMonths, '1
 chk('累計', C.stats.total, -1000000);
 chk('未知範圍值 → 近一年', M.buildMonthlyPnl(asset, 'xxx', TODAY).from, '2025-02');
 
-console.log('【無前期資料】');
+console.log('【無前期資料／開始記錄前的月份不列出（2026-12-22）】');
 const D = idx(M.buildMonthlyPnl(asset.slice(3), '2024', TODAY));
-chk('1月 無紀錄', D['2024-01'].status, 'none');
+chk('第一筆紀錄（3月）之前的月份不列出', D['2024-01'] === undefined && D['2024-02'] === undefined, true);
+chk('範圍從第一筆紀錄的月份起算', M.buildMonthlyPnl(asset.slice(3), '2024', TODAY).from, '2024-03');
 chk('3月 無前期資料', D['2024-03'].status, 'noprev');
 chk('12月 接 3 月計算', D['2024-12'].pnl, 350000);
 const E = M.buildMonthlyPnl([], '2024', TODAY);
