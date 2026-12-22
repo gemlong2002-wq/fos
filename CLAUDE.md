@@ -72,7 +72,7 @@
 6. 缺關鍵資料不編造：宣告缺漏，能用合理假設續推就標【推】推進，互斥解讀就停下問使用者，判準見 `ops/D-judgment.md`。
 7. 長產物落檔傳路徑，不在對話中貼全文。
 8. 一個 session 一個主任務；發現範圍膨脹，先收斂或開新 session。
-9. 凡修改 `index.html` 並 commit，必須同步更新 `APP_VERSION` 常數為該次 commit 的實際時間（格式 `YYYY/MM/DD HH:MM`）。此為 Boss 判斷網頁版本新舊的依據，漏更新會顯示錯誤版本時間。
+9. 凡修改 `index.html` 並 commit，必須同步更新 `APP_VERSION` 常數為該次 commit 的實際時間（格式 `YYYY/MM/DD HH:MM`）。此為 Boss 判斷網頁版本新舊的依據，漏更新會顯示錯誤版本時間。更新完 `APP_VERSION` 之後、commit 之前，必須在 `tests/` 執行 `npm run build` 重新產生 `app.compiled.js`（預先編譯檔），一起 commit；`npm test` 會檢查兩者一致，不一致 CI 會失敗。
 
 ## 路由表（做 X 之前，先讀 Y）
 | 情境 | 讀 |
@@ -87,6 +87,7 @@
 踩坑後，一行式追加到 `ops/lessons.md`，格式見 `ops/F-maintenance.md`。開始高風險任務前先掃該檔標題。
 
 ## Changelog
+2026-12-22 鐵律9：改 index.html 後須 `npm run build` 產生 app.compiled.js 一起 commit（預先編譯 JSX）
 2026-12-12 鐵律0 第1項：對話端可於 CI 通過後自行合併 PR 上線（敏感改動除外）（Boss 拍板）
 2026-12-12 鐵律0 第1項：放行 push 到 claude/ 分支＋開 PR；main 與合併 PR 仍歸 Boss（Boss 拍板）
 2026-09-30 Opus 5.5 校準模型表與 effort 參數（Opus 5.5 上線後更新）
