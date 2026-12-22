@@ -447,7 +447,7 @@
     const { useState, useEffect, useRef, useMemo, Fragment } = React;
 
     // 網頁版本時間：每次改版務必手動更新（不是頁面載入時間，是程式碼最後修改時間）
-    const APP_VERSION = '2026/12/22 21:59';
+    const APP_VERSION = '2026/12/22 22:38';
 
     /* ===================================================================
        共用工具
@@ -467,6 +467,9 @@
     /* v15.3 — 死線比例改由規則線／拉回目標推導：1 − 260/280 ≈ 7.142857%，
        全檔（含 calcRescuePaths）一律引用本常數，不得另寫一份。 */
     const DEATH_LINE_RATIO = 1 - 260 / 280;
+
+    // 大盤指數回應檢查：證交所無成交價時後端會回 success:true 但 index 為 null，視同沒抓到
+    const parseMarketIndex = (data) => { const n = data && data.success ? parseFloat(data.index) : NaN; return Number.isFinite(n) && n > 0 ? n : null; };
 
     // 可動用緩衝：逐字搬自 LCM 卡原本 index.html:2068-2070 的三行算式，僅供跨模組共用，
     // 運算邏輯與搬移前完全一致（死線 = L×7.14%，P1可用 = max(0, P1-死線)，合計再加現金）。
@@ -2218,7 +2221,7 @@
         setIsFetchingIndex(true);
         fetch(GAS_URL_FOS + '?action=marketIndex')
           .then(res => res.json())
-          .then(data => { if (data && data.success) { setCrashIndexInput(String(data.index)); lastFetchedIndexRef.current = parseFloat(data.index); } })
+          .then(data => { const idx = parseMarketIndex(data); if (idx !== null) { setCrashIndexInput(String(idx)); lastFetchedIndexRef.current = idx; } })
           .catch(err => console.warn('[MarketIndex] 讀取失敗:', err))
           .finally(() => setIsFetchingIndex(false));
       };
