@@ -1004,11 +1004,12 @@ chk('S2 變體：ongoing 已過天數', sum2o.ongoing.daysSincePeak, 89);
 
 chk('events 給 null 也不炸（明細為空）',
   JSON.stringify([M.buildReplaySummary(s1, null).recoveries, M.buildReplaySummary(s1, null).ongoing]), '[[],null]');
-/* 第 9 輪結構調整：電腦版捲動高度由 '11rem' 改為 '13em'（隨放大後的字級等比變高），手機版 '7.5rem' 不變 */
-chk('畫面：明細區可內部捲動（overflow-y-auto＋maxHeight）',
-  /className="overflow-y-auto overscroll-contain pr-1" style=\{\{ maxHeight: wide \? '13em' : '7\.5rem', pointerEvents: 'auto' \}\}/.test(H), true);
-chk('畫面：電腦版表格欄位',
-  /前高 → 收復<\/th>[\s\S]{0,200}?回檔深度<\/th>[\s\S]{0,200}?跌到谷底<\/th>[\s\S]{0,200}?爬回前高<\/th>[\s\S]{0,200}?合計<\/th>/.test(H), true);
+/* 2026-12-22：明細由表格／小卡改為卡片輪播 ReplayRecoveryCarousel（純呈現，資料仍來自 recoveries／ongoing） */
+chk('畫面：總結面板使用收復歷程卡片輪播',
+  /<ReplayRecoveryCarousel list=\{recList\} ongoing=\{recOngoing\} series=\{series\} fz=\{fz\} \/>/.test(H), true);
+chk('畫面：卡片含跌／爬回／合計天數',
+  /'跌 ' \+ r\.daysDown \+ ' 天｜爬回 ' \+ r\.daysUp \+ ' 天｜合計 '/.test(H), true);
+chk('畫面：預設停在最新一段', /useState\(Math\.max\(0, n - 1\)\)/.test(H.slice(H.indexOf('const ReplayRecoveryCarousel'))), true);
 chk('畫面：進行中列', (H.match(/進行中/g) || []).length >= 2, true);
 console.log('');
 console.log('【第 5 輪｜連續創新高（連擊）buildAthStreaks／replayComboTier】');

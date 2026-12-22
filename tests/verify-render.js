@@ -107,8 +107,16 @@ const chk = (n, ok, detail) => { count++; if (!ok) fail++; console.log('   ', n.
     chk('每月損益柱狀圖有渲染', await bars.count() >= 12, 'bars ' + await bars.count());
     if (await bars.count()) {
       const bar = bars.nth(5);
-      if (vp.touch) { await bar.tap(); await page.waitForTimeout(300); await bar.tap(); } else { await bar.click(); }
-      await page.waitForTimeout(700);
+      await page.waitForTimeout(900);                                  // 等柱子長出動畫結束
+      if (vp.touch) {
+        // 手機：第一下顯示數字、第二下開明細。用事件派送測邏輯，避免頁面其他區塊載入造成版面位移而點到隔壁柱子
+        const touchTap = async () => { await bar.dispatchEvent('pointerdown', { pointerType: 'touch', bubbles: true }); await bar.dispatchEvent('click', { bubbles: true }); };
+        await touchTap();
+        await page.waitForSelector('[data-pnl-tip]', { timeout: 5000 }).catch(() => {});
+        chk('手機第一下顯示數字標籤', await page.locator('[data-pnl-tip]').count() > 0);
+        await touchTap();
+      } else { await bar.click(); }
+      await page.waitForSelector('[data-pnl-detail]', { timeout: 5000 }).catch(() => {});
       chk('點柱子開啟月份明細', await page.locator('[data-pnl-detail]').count() > 0);
       await page.keyboard.press('Escape'); await page.waitForTimeout(300);
     }
