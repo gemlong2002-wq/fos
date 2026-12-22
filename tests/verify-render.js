@@ -1,0 +1,126 @@
+/* ============================================================
+   verify-render — 整頁開機煙霧測試（2026-12-22）
+   目的：其他 verify-* 只驗算純函式；這支在真瀏覽器把 index.html 整頁打開，
+   擋下「公式都對但畫面白掉／元件一渲染就崩潰」的改動。
+   做法：
+   - 所有對外請求全部攔截：CDN 函式庫改由 tests/node_modules 提供，
+     三個 GAS 後端、Binance 一律回假資料；任何未列名的對外請求直接中止。
+     → 不會碰到任何真實後端，也不會送出任何寫入。
+   - 假資料全是整數示範值，非真實部位。
+   - 流程：開頁 → 解鎖遮罩輸入假密碼 → 三個分頁都切一遍 →
+     ASSET 展開每月損益、點柱子開月份明細 → 檢查沒有未攔截例外、沒有 React 錯誤、畫面有內容。
+   本機執行若無 Playwright 瀏覽器，可設 PW_CHROMIUM_PATH 指向既有 chromium。
+   ============================================================ */
+const fs = require('fs');
+const path = require('path');
+const { chromium } = require('playwright');
+
+const TARGET = process.argv[2] ? path.resolve(process.cwd(), process.argv[2]) : path.resolve(__dirname, '..', 'index.html');
+const HTML = fs.readFileSync(TARGET, 'utf8');
+const NM = path.resolve(__dirname, 'node_modules');
+const LIBS = [
+  [/react\/18\.2\.0\/umd\/react\.production\.min\.js/, 'react/umd/react.production.min.js'],
+  [/react-dom\/18\.2\.0\/umd\/react-dom\.production\.min\.js/, 'react-dom/umd/react-dom.production.min.js'],
+  [/babel-standalone\/[\d.]+\/babel\.min\.js/, '@babel/standalone/babel.min.js'],
+  [/Chart\.js\/[\d.]+\/chart\.umd\.min\.js/, 'chart.js/dist/chart.umd.js']
+];
+const ORIGIN = 'https://fos.render.test/';
+
+// ---------- 假資料 ----------
+const assetRows = [];
+{
+  let tw = 3000000, us = 1000000, cr = 300000;
+  for (let y = 2025, m = 1; y < 2027; ) {
+    tw += 60000 * ((m % 3) - 1); us += 40000 * ((m % 4) - 1.5); cr += 10000 * ((m % 2) ? 1 : -1);
+    const mm = String(m).padStart(2, '0');
+    assetRows.push({ _rowIndex: assetRows.length + 2, 日期: `${y}/${mm}/25`, 台股: tw, 美股: us, 加密貨幣: cr, 總資產: tw + us + cr, 備註: '' });
+    m++; if (m > 12) { m = 1; y++; }
+  }
+}
+const fosMock = (action) => {
+  switch (action) {
+    case 'getHistoryData': return { success: true, data: [] };
+    case 'getHistoryDataB': return { success: true, data: {} };
+    default: return { success: false };
+  }
+};
+const amberMock = (action) => (action === 'getDashboardData' ? assetRows : { status: 'mock-none' });
+const debtMock = (action) => (action === 'getLoanRecords' ? { success: true, data: [] } : { success: false });
+
+const json = (route, obj) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(obj) });
+const gasId = (name) => { const m = HTML.match(new RegExp(name + "\\s*=\\s*['\"]https://script\\.google\\.com/macros/s/([^/]+)/exec")); return m ? m[1] : null; };
+const ID = { fos: gasId('GAS_URL_FOS'), debt: gasId('GAS_URL_DEBT'), amber: gasId('API_GATEWAY_AMBER') };
+
+let fail = 0, count = 0;
+const chk = (n, ok, detail) => { count++; if (!ok) fail++; console.log('   ', n.padEnd(36), ok ? '✓' : '✗ ' + (detail || '')); };
+
+(async () => {
+  console.log('【GAS 端點辨識】');
+  chk('三個後端網址都找得到', ID.fos && ID.debt && ID.amber, JSON.stringify(ID));
+
+  const browser = await chromium.launch(process.env.PW_CHROMIUM_PATH ? { executablePath: process.env.PW_CHROMIUM_PATH } : {});
+  const errors = [], blocked = [];
+  for (const vp of [{ name: '手機', width: 390, height: 844, touch: true }, { name: '電腦', width: 1280, height: 900, touch: false }]) {
+    const ctx = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, hasTouch: vp.touch });
+    const page = await ctx.newPage();
+    page.on('pageerror', e => errors.push(`[${vp.name}] ${e.message}`));
+    page.on('console', m => { if (m.type() === 'error' && /Minified React error|Uncaught|is not defined|Cannot read prop/.test(m.text())) errors.push(`[${vp.name}] console: ${m.text().slice(0, 200)}`); });
+    await page.route('**/*', async (route) => {
+      const req = route.request(), url = req.url();
+      if (url === ORIGIN || url === ORIGIN + 'index.html') return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: HTML });
+      for (const [re, file] of LIBS) if (re.test(url)) return route.fulfill({ status: 200, contentType: 'text/javascript', body: fs.readFileSync(path.join(NM, file)) });
+      if (/cdn\.tailwindcss\.com/.test(url)) return route.fulfill({ status: 200, contentType: 'text/javascript', body: 'window.tailwind = window.tailwind || {};' });
+      if (/fonts\.(googleapis|gstatic)\.com/.test(url)) return route.fulfill({ status: 200, contentType: 'text/css', body: '' });
+      if (/api\.binance\.us/.test(url)) return json(route, { symbol: 'X', price: '50000', priceChangePercent: '0' });
+      if (/script\.google(usercontent)?\.com/.test(url)) {
+        const q = new URL(url).searchParams.get('action');
+        if (q) return json(route, { success: false });                       // ?action=etfQuotes / marketIndex
+        let body = {}; try { body = JSON.parse(req.postData() || '{}'); } catch (e) {}
+        const action = body.action;
+        if (url.includes(ID.amber)) return json(route, amberMock(action));
+        if (url.includes(ID.debt)) return json(route, debtMock(action));
+        if (url.includes(ID.fos)) return json(route, fosMock(action));
+        return json(route, { success: false });
+      }
+      blocked.push(url); return route.abort();
+    });
+
+    console.log(`【${vp.name} ${vp.width}px】`);
+    await page.goto(ORIGIN, { waitUntil: 'domcontentloaded' });
+    const pw = page.locator('input[type="password"]').first();
+    await pw.waitFor({ timeout: 30000 }).catch(() => {});
+    chk('解鎖畫面出現', await pw.count() > 0, '找不到密碼輸入框');
+    if (await pw.count() > 0) { await pw.fill('render-test'); await pw.press('Enter'); }
+    await page.waitForSelector('[data-pnl-card]', { timeout: 30000 }).catch(() => {});
+    chk('解鎖後進入主畫面（每月損益卡存在）', await page.locator('[data-pnl-card]').count() > 0);
+
+    for (const tab of ['FOS', '債務', '總資產']) {
+      const b = page.locator('button', { hasText: tab }).first();
+      if (await b.count()) { await b.click().catch(() => {}); await page.waitForTimeout(600); }
+    }
+    const textLen = await page.evaluate(() => (document.getElementById('root') || document.body).innerText.length);
+    chk('三個分頁切換後畫面仍有內容', textLen > 500, 'innerText ' + textLen);
+
+    const toggle = page.locator('[data-pnl-card] button', { hasText: '▼' }).first();
+    if (await toggle.count()) { await toggle.click(); await page.waitForTimeout(800); }
+    const bars = page.locator('[data-pnl-chart] .cursor-pointer');
+    chk('每月損益柱狀圖有渲染', await bars.count() >= 12, 'bars ' + await bars.count());
+    if (await bars.count()) {
+      const bar = bars.nth(5);
+      if (vp.touch) { await bar.tap(); await page.waitForTimeout(300); await bar.tap(); } else { await bar.click(); }
+      await page.waitForTimeout(700);
+      chk('點柱子開啟月份明細', await page.locator('[data-pnl-detail]').count() > 0);
+      await page.keyboard.press('Escape'); await page.waitForTimeout(300);
+    }
+    await ctx.close();
+  }
+  await browser.close();
+
+  console.log('【錯誤彙整】');
+  chk('沒有未攔截例外或 React 錯誤', errors.length === 0, '\n      ' + errors.slice(0, 8).join('\n      '));
+  if (blocked.length) console.log('    （已中止的未列名對外請求：' + [...new Set(blocked.map(u => new URL(u).host))].join(', ') + '）');
+
+  console.log(`\n斷言 ${count} 條，失敗 ${fail} 條`);
+  console.log(fail ? '>>> 有失敗' : '>>> 全部通過');
+  process.exit(fail ? 1 : 0);
+})().catch(e => { console.error('verify-render 執行失敗：', e); process.exit(1); });
