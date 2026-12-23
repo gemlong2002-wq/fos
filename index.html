@@ -447,7 +447,7 @@
     const { useState, useEffect, useRef, useMemo, Fragment } = React;
 
     // 網頁版本時間：每次改版務必手動更新（不是頁面載入時間，是程式碼最後修改時間）
-    const APP_VERSION = '2026/12/23 16:45';
+    const APP_VERSION = '2026/12/23 17:41';
 
     /* ===================================================================
        共用工具
@@ -1143,11 +1143,11 @@
       cashMoatGasSaveTimer = null;
       const n = normalizeCashMoat(cashMoatPendingData);
       cashMoatPendingData = null;
-      const body = JSON.stringify({ action: 'saveCashMoat', args: [n.cash, n.targetAmount, 6], token: getAccessToken() });
+      const body = JSON.stringify({ action: 'saveCashMoat', args: [n.cash, n.targetAmount, holdingsFieldForSave()], token: getAccessToken() });
       let sent = false;
       try { sent = !!(navigator.sendBeacon && navigator.sendBeacon(GAS_URL_FOS, new Blob([body], { type: 'text/plain;charset=utf-8' }))); } catch (e) {}
       if (!sent) {
-        cashMoatSaveChain = cashMoatSaveChain.then(() => gasAPI('saveCashMoat', n.cash, n.targetAmount, 6).catch(() => {})).catch(() => {});
+        cashMoatSaveChain = cashMoatSaveChain.then(() => gasAPI('saveCashMoat', n.cash, n.targetAmount, holdingsFieldForSave()).catch(() => {})).catch(() => {});
       }
     }
     if (typeof document !== 'undefined') {
@@ -1166,7 +1166,7 @@
         cashMoatPendingData = null;
         cashMoatSaveChain = cashMoatSaveChain.then(() => {
           const n = normalizeCashMoat(data);
-          return gasAPI('saveCashMoat', n.cash, n.targetAmount, 6).catch(err => {
+          return gasAPI('saveCashMoat', n.cash, n.targetAmount, holdingsFieldForSave()).catch(err => {
             console.warn('[CashMoat] GAS 儲存失敗，已忽略（本地已儲存）:', err && err.message);
           });
         }).catch(() => {});
@@ -1355,7 +1355,7 @@
     =================================================================== */
     const READ_ONLY_ACTIONS = new Set([
       'getMarketStatus', 'getDashboardData', 'getMarketBenchmarks',
-      'getHistoryData', 'getHistoryDataB', 'getCryptoMatrix', 'getCashMoat', 'getLoanRecords', 'getHoldings'
+      'getHistoryData', 'getHistoryDataB', 'getCryptoMatrix', 'getCashMoat', 'getLoanRecords'
     ]);
     const RETRYABLE_HTTP_STATUS = new Set([404, 408, 429, 500, 502, 503, 504]);
     const isRetryableReadError = (err) => {
@@ -1801,25 +1801,40 @@
       return out;
     };
 
-    /* 2026-12-23 持股數量跨裝置同步（Boss 拍板）：股數／枚數原本只存本機 localStorage，換瀏覽器（Safari／Chrome／
-       主畫面圖示／電腦）就是空的。改為同時存 FOS 後端（action getHoldings／saveHoldings，指令碼屬性 FOS_HOLDINGS）。
-       - 開頁登入後先讀後端：後端有值 → 覆蓋本機並更新畫面；後端還沒有值、本機有 → 把本機那份送上去（第一次搬家）。
-       - 讀回之前不送（避免空白的新瀏覽器把後端蓋掉）；讀回前使用者已改過 → 不覆蓋，改以本機為準送上去。
-       - 改數量：本機立刻存，600ms 後整份送後端；關頁／切走時有待送資料用 sendBeacon 補送。
-       - 後端尚未部署這兩個 action（回 Unknown protocol action）或網路失敗：靜默維持本機行為。 */
+    /* 2026-12-23 持股數量跨裝置同步（Boss 拍板）：股數／枚數原本只存本機 localStorage，換瀏覽器就是空的。
+       不改後端：借用現金護城河 saveCashMoat 第三個參數 months（後端存 UserProperties fos_moatMonths，原本固定送 6、
+       沒有任何地方使用），改存持股 JSON `{"v":1,"h":{fos_qty_*…}}`；getCashMoat 回傳的 moatMonths 即為該 JSON。
+       ⚠️ 之後若要真的使用 moatMonths，必須先把持股搬走。
+       - 讀：getCashMoat 正式回應（非快取）帶回持股 → 有值就覆蓋本機並更新畫面；後端還沒有、本機有 → 送上去（第一次搬家）。
+       - 寫：改數量 600ms 後送 saveCashMoat(現金, 目標, 持股)，跟護城河共用同一條序列，關頁用 sendBeacon 補送。
+       - 護城河存檔也一併帶目前持股，絕不再送 6 把持股洗掉。
+       - 頁面隱藏即視為「未同步」；回到畫面先重讀 getCashMoat，拿到最新值前不送持股（期間改的數量讀回後以本機為準送出）。 */
     const HOLDING_KEYS = [...Object.values(SHARE_KEYS), ...Object.values(B_QTY_KEYS)];
     const readLocalHoldings = () => { const o = {}; HOLDING_KEYS.forEach(k => { o[k] = safeGetStorage(k, ''); }); return o; };
     const hasAnyHolding = (h) => !!h && HOLDING_KEYS.some(k => String(h[k] == null ? '' : h[k]).trim() !== '');
-    let holdingsReady = false;          // 已成功讀過後端
+    const parseHoldingsField = (raw) => {
+      if (typeof raw !== 'string' || raw.charAt(0) !== '{') return null;
+      try { const o = JSON.parse(raw); return o && o.v === 1 && o.h && typeof o.h === 'object' ? o.h : null; } catch (e) { return null; }
+    };
+    let holdingsReady = false;          // 這次顯示期間已拿到後端最新值
     let holdingsEditedBeforeReady = false;
+    let holdingsServerRaw = null;       // 最後一次從後端讀到的 moatMonths 原字串
     let holdingsSaveTimer = null;
-    let holdingsSaveChain = Promise.resolve();
+    /* 護城河與持股共用 saveCashMoat 的第三個參數：已同步 → 本機持股；未同步 → 原封送回後端原值，避免洗掉 */
+    const holdingsFieldForSave = () => {
+      if (holdingsReady) return JSON.stringify({ v: 1, h: readLocalHoldings() });
+      if (holdingsServerRaw != null) return holdingsServerRaw;
+      const local = readLocalHoldings();
+      return hasAnyHolding(local) ? JSON.stringify({ v: 1, h: local }) : '6';
+    };
     const pushHoldingsNow = () => {
-      const h = readLocalHoldings();
-      holdingsSaveChain = holdingsSaveChain.then(() => gasAPI('saveHoldings', h).catch(err => {
-        console.warn('[Holdings] 後端儲存失敗，本機已存:', err && err.message);
-      })).catch(() => {});
-      return holdingsSaveChain;
+      const field = holdingsFieldForSave();
+      cashMoatSaveChain = cashMoatSaveChain.then(() => {
+        const n = normalizeCashMoat(loadCashMoat());
+        return gasAPI('saveCashMoat', n.cash, n.targetAmount, field).then(() => { holdingsServerRaw = field; }).catch(err => {
+          console.warn('[Holdings] 後端儲存失敗，本機已存:', err && err.message);
+        });
+      }).catch(() => {});
     };
     const scheduleHoldingsPush = () => {
       if (!holdingsReady) { holdingsEditedBeforeReady = true; return; }
@@ -1827,25 +1842,30 @@
       holdingsSaveTimer = setTimeout(() => { holdingsSaveTimer = null; pushHoldingsNow(); }, 600);
     };
     function flushHoldingsOnHide() {
-      if (!holdingsSaveTimer) return;
-      clearTimeout(holdingsSaveTimer);
-      holdingsSaveTimer = null;
-      const body = JSON.stringify({ action: 'saveHoldings', args: [readLocalHoldings()], token: getAccessToken() });
-      let sent = false;
-      try { sent = !!(navigator.sendBeacon && navigator.sendBeacon(GAS_URL_FOS, new Blob([body], { type: 'text/plain;charset=utf-8' }))); } catch (e) {}
-      if (!sent) pushHoldingsNow();
+      if (holdingsSaveTimer) {
+        clearTimeout(holdingsSaveTimer);
+        holdingsSaveTimer = null;
+        const n = normalizeCashMoat(loadCashMoat());
+        const field = holdingsFieldForSave();
+        const body = JSON.stringify({ action: 'saveCashMoat', args: [n.cash, n.targetAmount, field], token: getAccessToken() });
+        let sent = false;
+        try { sent = !!(navigator.sendBeacon && navigator.sendBeacon(GAS_URL_FOS, new Blob([body], { type: 'text/plain;charset=utf-8' }))); } catch (e) {}
+        if (sent) holdingsServerRaw = field; else pushHoldingsNow();
+      }
     }
     if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushHoldingsOnHide(); });
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') { flushHoldingsOnHide(); holdingsReady = false; }
+      });
       window.addEventListener('pagehide', flushHoldingsOnHide);
     }
-    /* 讀後端。onApplied(holdings) 在後端值已寫入本機後呼叫，讓畫面重讀。 */
-    const syncHoldingsFromServer = (onApplied) => gasAPI('getHoldings').then(res => {
-      if (!res || res.success !== true) return;
-      const srv = res.holdings || {};
+    /* getCashMoat 正式回應進來時呼叫。onApplied(holdings) 在後端值已寫入本機後呼叫，讓畫面重讀。 */
+    const handleHoldingsFromServer = (raw, onApplied) => {
+      holdingsServerRaw = raw == null ? null : String(raw);
+      const srv = parseHoldingsField(holdingsServerRaw);
       holdingsReady = true;
       if (holdingsEditedBeforeReady) { holdingsEditedBeforeReady = false; pushHoldingsNow(); return; }
-      if (hasAnyHolding(srv)) {
+      if (srv && hasAnyHolding(srv)) {
         HOLDING_KEYS.forEach(k => {
           const v = srv[k] == null ? '' : String(srv[k]);
           if (v === '') safeRemoveStorage(k); else safeSetStorage(k, v);
@@ -1854,7 +1874,7 @@
       } else if (hasAnyHolding(readLocalHoldings())) {
         pushHoldingsNow();
       }
-    }).catch(err => { console.warn('[Holdings] 後端讀取失敗，維持本機:', err && err.message); });
+    };
 
     const ExprNumberInput = ({ name, value, onCommit, onEnter, inputRef, className, placeholder }) => {
       const ext = value == null ? '' : String(value);
@@ -2220,9 +2240,14 @@
       const cashMoatMountedRef = useRef(true);
       useEffect(() => () => { cashMoatMountedRef.current = false; }, []);
       const fetchCashMoat = () => {
-        loadWithReadCache('getCashMoat', () => gasAPI('getCashMoat'), (raw) => {
+        loadWithReadCache('getCashMoat', () => gasAPI('getCashMoat'), (raw, fromCache) => {
           const d = parseCashMoatResponse(raw);
           if (!cashMoatMountedRef.current) return;
+          if (!fromCache) handleHoldingsFromServer(raw.moatMonths, (h) => {
+            const a = {}; Object.keys(SHARE_KEYS).forEach(k => { a[k] = h[SHARE_KEYS[k]] || ''; });
+            const b = {}; Object.keys(B_QTY_KEYS).forEach(k => { b[k] = h[B_QTY_KEYS[k]] || ''; });
+            setShareInputs(a); setBQty(b);
+          });
           setCashMoatInputs({ cash: String(d.cash), targetAmount: String(d.targetAmount) });
           persistCashMoatLocal(d);
         }, (res) => !!res && res.success === true, cacheStatus.ctl).catch(err => {
@@ -2230,6 +2255,12 @@
         });
       };
       useEffect(() => { fetchCashMoat(); }, []);
+      /* 回到畫面先重讀護城河＋持股（2026-12-23）：避免一直開著的舊分頁用舊值蓋掉別台的修改 */
+      useEffect(() => {
+        const onVis = () => { if (document.visibilityState === 'visible') fetchCashMoat(); };
+        document.addEventListener('visibilitychange', onVis);
+        return () => document.removeEventListener('visibilitychange', onVis);
+      }, []);
       const handleCashMoatChange = (e) => {
         if (writeLocked) return;
         const { name, value } = e.target;
@@ -2426,17 +2457,6 @@
         setBQty(prev => ({ ...prev, [name]: value }));
         scheduleHoldingsPush();
       };
-      /* 持股數量跨裝置同步：掛載後讀後端一次，有值就覆蓋本機並重讀兩組輸入（見 syncHoldingsFromServer） */
-      useEffect(() => {
-        let alive = true;
-        syncHoldingsFromServer((h) => {
-          if (!alive) return;
-          const a = {}; Object.keys(SHARE_KEYS).forEach(k => { a[k] = h[SHARE_KEYS[k]] || ''; });
-          const b = {}; Object.keys(B_QTY_KEYS).forEach(k => { b[k] = h[B_QTY_KEYS[k]] || ''; });
-          setShareInputs(a); setBQty(b);
-        });
-        return () => { alive = false; };
-      }, []);
       const bPx = { TSLA: usQuotes && usQuotes.TSLA, QLD: usQuotes && usQuotes.QLD, SPCX: usQuotes && usQuotes.SPCX, BTC: liveCrypto.BTC, ETH: liveCrypto.ETH, usdRate: formDataB.usdRate };
       const bCalc = computeBValues(bQty, bPx);
       useEffect(() => {
