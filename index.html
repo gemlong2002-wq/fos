@@ -447,7 +447,7 @@
     const { useState, useEffect, useRef, useMemo, Fragment } = React;
 
     // 網頁版本時間：每次改版務必手動更新（不是頁面載入時間，是程式碼最後修改時間）
-    const APP_VERSION = '2026/12/23 08:53';
+    const APP_VERSION = '2026/12/23 16:45';
 
     /* ===================================================================
        共用工具
@@ -1355,7 +1355,7 @@
     =================================================================== */
     const READ_ONLY_ACTIONS = new Set([
       'getMarketStatus', 'getDashboardData', 'getMarketBenchmarks',
-      'getHistoryData', 'getHistoryDataB', 'getCryptoMatrix', 'getCashMoat', 'getLoanRecords'
+      'getHistoryData', 'getHistoryDataB', 'getCryptoMatrix', 'getCashMoat', 'getLoanRecords', 'getHoldings'
     ]);
     const RETRYABLE_HTTP_STATUS = new Set([404, 408, 429, 500, 502, 503, 504]);
     const isRetryableReadError = (err) => {
@@ -1801,6 +1801,61 @@
       return out;
     };
 
+    /* 2026-12-23 持股數量跨裝置同步（Boss 拍板）：股數／枚數原本只存本機 localStorage，換瀏覽器（Safari／Chrome／
+       主畫面圖示／電腦）就是空的。改為同時存 FOS 後端（action getHoldings／saveHoldings，指令碼屬性 FOS_HOLDINGS）。
+       - 開頁登入後先讀後端：後端有值 → 覆蓋本機並更新畫面；後端還沒有值、本機有 → 把本機那份送上去（第一次搬家）。
+       - 讀回之前不送（避免空白的新瀏覽器把後端蓋掉）；讀回前使用者已改過 → 不覆蓋，改以本機為準送上去。
+       - 改數量：本機立刻存，600ms 後整份送後端；關頁／切走時有待送資料用 sendBeacon 補送。
+       - 後端尚未部署這兩個 action（回 Unknown protocol action）或網路失敗：靜默維持本機行為。 */
+    const HOLDING_KEYS = [...Object.values(SHARE_KEYS), ...Object.values(B_QTY_KEYS)];
+    const readLocalHoldings = () => { const o = {}; HOLDING_KEYS.forEach(k => { o[k] = safeGetStorage(k, ''); }); return o; };
+    const hasAnyHolding = (h) => !!h && HOLDING_KEYS.some(k => String(h[k] == null ? '' : h[k]).trim() !== '');
+    let holdingsReady = false;          // 已成功讀過後端
+    let holdingsEditedBeforeReady = false;
+    let holdingsSaveTimer = null;
+    let holdingsSaveChain = Promise.resolve();
+    const pushHoldingsNow = () => {
+      const h = readLocalHoldings();
+      holdingsSaveChain = holdingsSaveChain.then(() => gasAPI('saveHoldings', h).catch(err => {
+        console.warn('[Holdings] 後端儲存失敗，本機已存:', err && err.message);
+      })).catch(() => {});
+      return holdingsSaveChain;
+    };
+    const scheduleHoldingsPush = () => {
+      if (!holdingsReady) { holdingsEditedBeforeReady = true; return; }
+      if (holdingsSaveTimer) clearTimeout(holdingsSaveTimer);
+      holdingsSaveTimer = setTimeout(() => { holdingsSaveTimer = null; pushHoldingsNow(); }, 600);
+    };
+    function flushHoldingsOnHide() {
+      if (!holdingsSaveTimer) return;
+      clearTimeout(holdingsSaveTimer);
+      holdingsSaveTimer = null;
+      const body = JSON.stringify({ action: 'saveHoldings', args: [readLocalHoldings()], token: getAccessToken() });
+      let sent = false;
+      try { sent = !!(navigator.sendBeacon && navigator.sendBeacon(GAS_URL_FOS, new Blob([body], { type: 'text/plain;charset=utf-8' }))); } catch (e) {}
+      if (!sent) pushHoldingsNow();
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushHoldingsOnHide(); });
+      window.addEventListener('pagehide', flushHoldingsOnHide);
+    }
+    /* 讀後端。onApplied(holdings) 在後端值已寫入本機後呼叫，讓畫面重讀。 */
+    const syncHoldingsFromServer = (onApplied) => gasAPI('getHoldings').then(res => {
+      if (!res || res.success !== true) return;
+      const srv = res.holdings || {};
+      holdingsReady = true;
+      if (holdingsEditedBeforeReady) { holdingsEditedBeforeReady = false; pushHoldingsNow(); return; }
+      if (hasAnyHolding(srv)) {
+        HOLDING_KEYS.forEach(k => {
+          const v = srv[k] == null ? '' : String(srv[k]);
+          if (v === '') safeRemoveStorage(k); else safeSetStorage(k, v);
+        });
+        if (onApplied) onApplied(readLocalHoldings());
+      } else if (hasAnyHolding(readLocalHoldings())) {
+        pushHoldingsNow();
+      }
+    }).catch(err => { console.warn('[Holdings] 後端讀取失敗，維持本機:', err && err.message); });
+
     const ExprNumberInput = ({ name, value, onCommit, onEnter, inputRef, className, placeholder }) => {
       const ext = value == null ? '' : String(value);
       const [text, setText] = React.useState(ext);
@@ -2136,6 +2191,7 @@
         if (!SHARE_KEYS[name]) return;
         safeSetStorage(SHARE_KEYS[name], value);
         setShareInputs(prev => ({ ...prev, [name]: value }));
+        scheduleHoldingsPush();
       };
       const shareCalc = computeShareValues(shareInputs, p1CalcInputs);
       useEffect(() => {
@@ -2368,7 +2424,19 @@
         if (!B_QTY_KEYS[name]) return;
         safeSetStorage(B_QTY_KEYS[name], value);
         setBQty(prev => ({ ...prev, [name]: value }));
+        scheduleHoldingsPush();
       };
+      /* 持股數量跨裝置同步：掛載後讀後端一次，有值就覆蓋本機並重讀兩組輸入（見 syncHoldingsFromServer） */
+      useEffect(() => {
+        let alive = true;
+        syncHoldingsFromServer((h) => {
+          if (!alive) return;
+          const a = {}; Object.keys(SHARE_KEYS).forEach(k => { a[k] = h[SHARE_KEYS[k]] || ''; });
+          const b = {}; Object.keys(B_QTY_KEYS).forEach(k => { b[k] = h[B_QTY_KEYS[k]] || ''; });
+          setShareInputs(a); setBQty(b);
+        });
+        return () => { alive = false; };
+      }, []);
       const bPx = { TSLA: usQuotes && usQuotes.TSLA, QLD: usQuotes && usQuotes.QLD, SPCX: usQuotes && usQuotes.SPCX, BTC: liveCrypto.BTC, ETH: liveCrypto.ETH, usdRate: formDataB.usdRate };
       const bCalc = computeBValues(bQty, bPx);
       useEffect(() => {

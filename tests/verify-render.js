@@ -310,6 +310,59 @@ const chk = (n, ok, detail) => { count++; if (!ok) fail++; console.log('   ', n.
     chk('找得到現金護城河輸入框', found);
     chk('輸入後立刻關頁 → 立即補送最新值且只送一次', early === 1 && sent.length === 1 && JSON.stringify(sent[0].args || []).startsWith('[123456'), JSON.stringify(sent.map(c => c.args)));
   }
+  /* ⑦ 持股數量跨裝置同步（2026-12-23）：A 後端有值 → 空白瀏覽器自動帶入、改了會回存；B 後端空、本機有 → 搬上後端；C 後端未部署 → 不送 */
+  {
+    const skip = () => { const d = new Date(); try { localStorage.setItem('fos_daily_confirm_skip', d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0')); } catch (e) {} };
+    const run = async (label, fosFn, initLocal) => {
+      const calls = [];
+      const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+      const page = await ctx.newPage();
+      page.on('pageerror', e => errors.push(`[持股同步 ${label}] ${e.message}`));
+      await page.addInitScript(skip);
+      if (initLocal) await page.addInitScript((kv) => { if (!sessionStorage.getItem('__seeded')) { sessionStorage.setItem('__seeded', '1'); Object.entries(kv).forEach(([k, v]) => localStorage.setItem(k, v)); } }, initLocal);
+      await installRoutes(page, { fos: fosFn, amber: amberMock }, calls, blocked);
+      await page.goto(ORIGIN, { waitUntil: 'domcontentloaded' });
+      const pw = page.locator('input[type="password"]').first();
+      await pw.waitFor({ timeout: 30000 }).catch(() => {});
+      if (await pw.count() > 0) { await pw.fill('render-test'); await pw.press('Enter'); }
+      await page.waitForSelector('[data-pnl-card]', { timeout: 30000 }).catch(() => {});
+      const fosTab = page.locator('button', { hasText: 'FOS' }).first();
+      if (await fosTab.count()) { await fosTab.click().catch(() => {}); }
+      await page.waitForTimeout(2500);
+      return { calls, page, ctx };
+    };
+    const saves = (calls) => calls.filter(c => c.action === 'saveHoldings');
+    // A：後端有值、這台瀏覽器全空
+    {
+      const { calls, page, ctx } = await run('A', (a) => (a === 'getHoldings' ? { success: true, holdings: { fos_qty_0050: '15000', fos_qty_tsla: '100' } } : a === 'saveHoldings' ? { success: true } : fosMock(a)));
+      const ls = await page.evaluate(() => ({ a: localStorage.getItem('fos_qty_0050'), t: localStorage.getItem('fos_qty_tsla') }));
+      const inp = page.locator('input[name="s0050"]').first();
+      const shown = (await inp.count()) ? await inp.inputValue() : null;
+      chk('空白瀏覽器自動帶入後端股數', ls.a === '15000' && ls.t === '100' && shown === '15000', JSON.stringify({ ls, shown }));
+      chk('單純讀回時不回寫後端', saves(calls).length === 0, String(saves(calls).length));
+      if (await inp.count()) { await inp.fill('16000'); await page.waitForTimeout(1500); }
+      const s = saves(calls);
+      chk('改股數 → 整份回存後端', s.length === 1 && s[0].args && s[0].args[0] && s[0].args[0].fos_qty_0050 === '16000' && s[0].args[0].fos_qty_tsla === '100', JSON.stringify(s.map(c => c.args)));
+      await ctx.close();
+    }
+    // B：後端空、本機有（第一次搬家）
+    {
+      const { calls, ctx } = await run('B', (a) => (a === 'getHoldings' ? { success: true, holdings: {} } : a === 'saveHoldings' ? { success: true } : fosMock(a)), { fos_qty_0050: '777', fos_qty_btc: '0.5' });
+      const s = saves(calls);
+      chk('後端沒有、本機有 → 搬上後端', s.length === 1 && s[0].args[0].fos_qty_0050 === '777' && s[0].args[0].fos_qty_btc === '0.5', JSON.stringify(s.map(c => c.args)));
+      await ctx.close();
+    }
+    // C：後端尚未部署（getHoldings 回 Unknown action）
+    {
+      const { calls, page, ctx } = await run('C', (a) => (a === 'getHoldings' || a === 'saveHoldings' ? { success: false, error: true, message: 'Error: Unknown protocol action: ' + a } : fosMock(a)), { fos_qty_0050: '888' });
+      const inp = page.locator('input[name="s0050"]').first();
+      const shown = (await inp.count()) ? await inp.inputValue() : null;
+      if (await inp.count()) { await inp.fill('999'); await page.waitForTimeout(1500); }
+      const ls = await page.evaluate(() => localStorage.getItem('fos_qty_0050'));
+      chk('後端未部署 → 照舊用本機、不送後端', shown === '888' && ls === '999' && saves(calls).length === 0, JSON.stringify({ shown, ls, n: saves(calls).length }));
+      await ctx.close();
+    }
+  }
   /* ⑤ ASSET 每日紀錄後的呈現（2026-12-22）：資料庫每年預設只列每月最後一筆、可切全部；軌跡圖改時間區間 */
   {
     const dense = [];
