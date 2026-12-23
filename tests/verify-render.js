@@ -310,9 +310,13 @@ const chk = (n, ok, detail) => { count++; if (!ok) fail++; console.log('   ', n.
     chk('找得到現金護城河輸入框', found);
     chk('輸入後立刻關頁 → 立即補送最新值且只送一次', early === 1 && sent.length === 1 && JSON.stringify(sent[0].args || []).startsWith('[123456'), JSON.stringify(sent.map(c => c.args)));
   }
-  /* ⑦ 持股數量跨裝置同步（2026-12-23）：A 後端有值 → 空白瀏覽器自動帶入、改了會回存；B 後端空、本機有 → 搬上後端；C 後端未部署 → 不送 */
+  /* ⑦ 持股數量跨裝置同步（2026-12-23，借用 saveCashMoat 第三參數 months 存持股 JSON，後端不改）
+       A 後端有值 → 空白瀏覽器自動帶入、改了會回存；B 後端只有 6、本機有 → 搬上後端；
+       C 改現金護城河不會把持股洗成 6；D 切走再回來會重讀 getCashMoat */
   {
     const skip = () => { const d = new Date(); try { localStorage.setItem('fos_daily_confirm_skip', d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0')); } catch (e) {} };
+    const moat = (months) => (a) => (a === 'getCashMoat' ? { success: true, cash: '50000', monthlyDebt: '120000', moatMonths: months } : a === 'saveCashMoat' ? { success: true } : fosMock(a));
+    const H = (h) => JSON.stringify({ v: 1, h });
     const run = async (label, fosFn, initLocal) => {
       const calls = [];
       const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
@@ -328,38 +332,45 @@ const chk = (n, ok, detail) => { count++; if (!ok) fail++; console.log('   ', n.
       await page.waitForSelector('[data-pnl-card]', { timeout: 30000 }).catch(() => {});
       const fosTab = page.locator('button', { hasText: 'FOS' }).first();
       if (await fosTab.count()) { await fosTab.click().catch(() => {}); }
-      await page.waitForTimeout(2500);
+      await page.waitForTimeout(3000);
       return { calls, page, ctx };
     };
-    const saves = (calls) => calls.filter(c => c.action === 'saveHoldings');
+    const saves = (calls) => calls.filter(c => c.action === 'saveCashMoat');
+    const field = (c) => { try { return JSON.parse(c.args[2]).h; } catch (e) { return null; } };
     // A：後端有值、這台瀏覽器全空
     {
-      const { calls, page, ctx } = await run('A', (a) => (a === 'getHoldings' ? { success: true, holdings: { fos_qty_0050: '15000', fos_qty_tsla: '100' } } : a === 'saveHoldings' ? { success: true } : fosMock(a)));
+      const { calls, page, ctx } = await run('A', moat(H({ fos_qty_0050: '15000', fos_qty_tsla: '100' })));
       const ls = await page.evaluate(() => ({ a: localStorage.getItem('fos_qty_0050'), t: localStorage.getItem('fos_qty_tsla') }));
       const inp = page.locator('input[name="s0050"]').first();
       const shown = (await inp.count()) ? await inp.inputValue() : null;
       chk('空白瀏覽器自動帶入後端股數', ls.a === '15000' && ls.t === '100' && shown === '15000', JSON.stringify({ ls, shown }));
       chk('單純讀回時不回寫後端', saves(calls).length === 0, String(saves(calls).length));
       if (await inp.count()) { await inp.fill('16000'); await page.waitForTimeout(1500); }
-      const s = saves(calls);
-      chk('改股數 → 整份回存後端', s.length === 1 && s[0].args && s[0].args[0] && s[0].args[0].fos_qty_0050 === '16000' && s[0].args[0].fos_qty_tsla === '100', JSON.stringify(s.map(c => c.args)));
+      const s = saves(calls), h = s[0] && field(s[0]);
+      chk('改股數 → 整份回存、現金護城河值不變', s.length === 1 && h && h.fos_qty_0050 === '16000' && h.fos_qty_tsla === '100' && String(s[0].args[0]) === '50000' && String(s[0].args[1]) === '120000', JSON.stringify(s.map(c => c.args)));
+      // D：切走再回來 → 重讀 getCashMoat
+      const before = calls.filter(c => c.action === 'getCashMoat').length;
+      await page.evaluate(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }); document.dispatchEvent(new Event('visibilitychange')); Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' }); document.dispatchEvent(new Event('visibilitychange')); });
+      await page.waitForTimeout(1500);
+      chk('切走再回來 → 重讀護城河與持股', calls.filter(c => c.action === 'getCashMoat').length > before);
       await ctx.close();
     }
-    // B：後端空、本機有（第一次搬家）
+    // B：後端只有舊值 6、本機有（第一次搬家）
     {
-      const { calls, ctx } = await run('B', (a) => (a === 'getHoldings' ? { success: true, holdings: {} } : a === 'saveHoldings' ? { success: true } : fosMock(a)), { fos_qty_0050: '777', fos_qty_btc: '0.5' });
-      const s = saves(calls);
-      chk('後端沒有、本機有 → 搬上後端', s.length === 1 && s[0].args[0].fos_qty_0050 === '777' && s[0].args[0].fos_qty_btc === '0.5', JSON.stringify(s.map(c => c.args)));
+      const { calls, ctx } = await run('B', moat('6'), { fos_qty_0050: '777', fos_qty_btc: '0.5' });
+      const s = saves(calls), h = s[0] && field(s[0]);
+      chk('後端沒有、本機有 → 搬上後端', s.length === 1 && h && h.fos_qty_0050 === '777' && h.fos_qty_btc === '0.5', JSON.stringify(s.map(c => c.args)));
       await ctx.close();
     }
-    // C：後端尚未部署（getHoldings 回 Unknown action）
+    // C：改現金護城河 → 第三參數帶持股，不送 6
     {
-      const { calls, page, ctx } = await run('C', (a) => (a === 'getHoldings' || a === 'saveHoldings' ? { success: false, error: true, message: 'Error: Unknown protocol action: ' + a } : fosMock(a)), { fos_qty_0050: '888' });
-      const inp = page.locator('input[name="s0050"]').first();
-      const shown = (await inp.count()) ? await inp.inputValue() : null;
-      if (await inp.count()) { await inp.fill('999'); await page.waitForTimeout(1500); }
-      const ls = await page.evaluate(() => localStorage.getItem('fos_qty_0050'));
-      chk('後端未部署 → 照舊用本機、不送後端', shown === '888' && ls === '999' && saves(calls).length === 0, JSON.stringify({ shown, ls, n: saves(calls).length }));
+      const { calls, page, ctx } = await run('C', moat(H({ fos_qty_0050: '15000' })));
+      const moatCard = page.locator('span:visible', { hasText: /^現金護城河$/ }).first();
+      if (await moatCard.count()) { await moatCard.scrollIntoViewIfNeeded().catch(() => {}); await moatCard.click().catch(() => {}); await page.waitForTimeout(800); }
+      const cash = page.locator('input[name="cash"]').first();
+      if (await cash.count()) { await cash.fill('60000'); await page.waitForTimeout(1500); }
+      const s = saves(calls), h = s.length && field(s[s.length - 1]);
+      chk('改現金護城河不會洗掉持股', s.length >= 1 && h && h.fos_qty_0050 === '15000' && String(s[s.length - 1].args[0]) === '60000', JSON.stringify(s.map(c => c.args)));
       await ctx.close();
     }
   }
