@@ -341,6 +341,36 @@ const chk = (n, ok, detail) => { count++; if (!ok) fail++; console.log('   ', n.
     chk('資料庫預設每月最後一筆（12 列、標本月 3 筆）', mode1 === 'month' && rows1 === 12 && /本月 3 筆/.test(cnt), `${mode1} ${rows1} ${cnt}`);
     chk('切「全部」→ 逐筆列出（30 列起）', mode2 === 'all' && rows2 === 30, `${mode2} ${rows2}`);
   }
+  /* ⑥ AMBER 列號防呆（2026-12-23）：刪除時一併送出這筆的日期與總資產；後端回 ROW_MOVED 時提示並重讀、不留錯誤狀態 */
+  {
+    const calls = [], dialogs = [];
+    const rows = [{ _rowIndex: 2, 日期: '20261201', 台股: 100, 美股: 0, 加密貨幣: 0, 總資產: 100, 備註: '' }, { _rowIndex: 3, 日期: '20261215', 台股: 200, 美股: 0, 加密貨幣: 0, 總資產: 200, 備註: '' }];
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const page = await ctx.newPage();
+    page.on('pageerror', e => errors.push(`[列號防呆] ${e.message}`));
+    page.on('dialog', d => { dialogs.push(d.message()); d.accept(); });
+    await page.addInitScript(() => { const d = new Date(); try { localStorage.setItem('fos_daily_confirm_skip', d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0')); } catch (e) {} });
+    await installRoutes(page, { fos: fosMock, amber: (a) => (a === 'getDashboardData' ? rows : a === 'deleteEntry' ? { status: 'error', code: 'ROW_MOVED' } : { status: 'mock-none' }) }, calls, blocked);
+    await page.goto(ORIGIN, { waitUntil: 'domcontentloaded' });
+    const pw = page.locator('input[type="password"]').first();
+    await pw.waitFor({ timeout: 30000 }).catch(() => {});
+    if (await pw.count() > 0) { await pw.fill('render-test'); await pw.press('Enter'); }
+    await page.waitForSelector('[data-pnl-card]', { timeout: 30000 }).catch(() => {});
+    await page.waitForTimeout(3500);   // 等快取期寫入鎖解除
+    const yearBtn = page.locator('button:visible', { hasText: /^2026/ }).first();
+    if (await yearBtn.count()) { await yearBtn.click().catch(() => {}); await page.waitForTimeout(600); }
+    const del = page.locator('button:visible', { hasText: /^(DELETE|刪除|DEL)$/i }).first();
+    const found = await del.count() > 0;
+    const dashBefore = calls.filter(c => c.action === 'getDashboardData').length;
+    if (found) { await del.click().catch(() => {}); await page.waitForTimeout(2500); }
+    const d = calls.find(c => c.action === 'deleteEntry');
+    const p = d ? (d.payload || (d.args && d.args[0]) || d.body) : null;
+    const dashAfter = calls.filter(c => c.action === 'getDashboardData').length;
+    await ctx.close();
+    chk('找得到刪除按鈕', found);
+    chk('刪除送出原本的日期與總資產', !!p && JSON.stringify(p).includes('"expectDate":"20261215"') && JSON.stringify(p).includes('"expectTotal":200'), JSON.stringify(p));
+    chk('後端回 ROW_MOVED → 提示並重讀', dialogs.some(m => /位置剛變動/.test(m)) && dashAfter > dashBefore, JSON.stringify(dialogs) + ` dash ${dashBefore}→${dashAfter}`);
+  }
   await browser.close();
 
   console.log('【預先編譯】');
