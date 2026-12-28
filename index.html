@@ -447,7 +447,7 @@
     const { useState, useEffect, useRef, useMemo, Fragment } = React;
 
     // 網頁版本時間：每次改版務必手動更新（不是頁面載入時間，是程式碼最後修改時間）
-    const APP_VERSION = '2026/12/23 17:41';
+    const APP_VERSION = '2026/12/28 16:59';
 
     /* ===================================================================
        共用工具
@@ -2173,6 +2173,7 @@
       const [isFetchingQuotes, setIsFetchingQuotes] = useState(false);
       // null＝還沒抓到過（或整體失敗）；抓到後為 { ticker: { missing, source } | null }
       const [etfQuoteMeta, setEtfQuoteMeta] = useState(null);
+      const etfAttemptAtRef = useRef(0);   // 收盤後重抓的上次嘗試時間（節流用，失敗也記）
       const etfFetchedAtRef = useRef(0);   // 最近一次成功套用台股報價的時間（判斷是否需要收盤後重抓）
       const fetchEtfQuotes = () => {
         setIsFetchingQuotes(true);
@@ -2441,7 +2442,10 @@
           if (dow < 1 || dow > 5) return;
           const closeAt = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 13, 31).getTime();
           if (now.getTime() < closeAt || etfFetchedAtRef.current >= closeAt) return;
-          etfFetchedAtRef.current = now.getTime();   // 先占位，避免同一分鐘重複觸發；失敗時下一輪檢查前不會再打
+          /* 2026-12-28 修：原本先把「成功時間」占位成現在，抓失敗後當天就再也不重抓（12/28 報價卡在 12/24、卡片不跳）。
+             改成另記「上次嘗試時間」節流 50 秒；只有成功才更新 etfFetchedAtRef，失敗下一輪會再試。 */
+          if (now.getTime() - etfAttemptAtRef.current < 50000) return;
+          etfAttemptAtRef.current = now.getTime();
           fetchEtfQuotes();
           fetchUsQuotes();
         };
@@ -4569,7 +4573,7 @@
                           )}
                         </div>
                       </div>
-                      <p className="text-xs leading-snug text-slate-400 -mt-2">{t(`上方填股數就自動算市值，留空則照舊手動填市值。現價日期 ${p1CalcInputs.priceDate || '—'}；股數只存在這台裝置。`, `Enter shares to auto-value; leave blank to type the value. Price date ${p1CalcInputs.priceDate || '—'}; shares are stored on this device only.`)}</p>
+                      <p className="text-xs leading-snug text-slate-400 -mt-2">{t(`上方填股數就自動算市值，留空則照舊手動填市值。現價日期 ${p1CalcInputs.priceDate || '—'}；股數會同步到你其他裝置。`, `Enter shares to auto-value; leave blank to type the value. Price date ${p1CalcInputs.priceDate || '—'}; shares sync across your devices.`)}</p>
 
                       <div className="pt-2 border-t border-slate-200 dark:border-slate-700">
                         <label className="block text-sm font-black mb-3 text-violet-500 dark:text-violet-400 uppercase tracking-widest flex items-center gap-2"><span className="w-2 h-2 rounded-full bg-violet-500"></span> P1 TACTICAL POOL</label>

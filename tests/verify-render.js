@@ -277,6 +277,41 @@ const chk = (n, ok, detail) => { count++; if (!ok) fail++; console.log('   ', n.
     chk('14:05 回到畫面 → 重讀 ASSET 判斷今天有無紀錄', dashAfter > dashBefore, `dash ${dashBefore}→${dashAfter}`);
     chk('重抓後跳出卡片①', cardAt14 === 1);
   }
+  /* ③b 收盤後重抓失敗要能再試（2026-12-28：第一次失敗後當天不再重抓，報價卡在舊日期、卡片不跳） */
+  {
+    const calls = [];
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, timezoneId: 'Asia/Taipei' });
+    const page = await ctx.newPage();
+    page.on('pageerror', e => errors.push(`[重抓失敗再試] ${e.message}`));
+    await page.clock.setFixedTime(new Date('2026-12-22T10:00:00+08:00'));
+    await page.addInitScript(() => { try { localStorage.setItem('fos_qty_0050', '1000'); localStorage.setItem('fos_qty_tsla', '10'); localStorage.setItem('fos_qty_btc', '0.1'); localStorage.setItem('fos_usdRate', '32'); } catch (e) {} });
+    await installRoutes(page, { fos: (a) => (/^save/.test(a) ? { success: true } : fosMock(a)), amber: amberMock }, calls, blocked);
+    let mode = 'old', failed = 0;   // old：回上一個交易日的報價；fail：500；ok：照常（今天）
+    await page.route(/action=etfQuotes/, (route) => {
+      if (mode === 'fail') { failed++; return route.fulfill({ status: 500, body: 'err' }); }
+      if (mode === 'old') return json(route, { success: true, date: '20261219', quotes: { '0050': 180.5, '00733': 52.3, '00675L': 85.2, '00631L': 120 }, sources: {} });
+      return route.fallback();
+    });
+    await page.goto(ORIGIN, { waitUntil: 'domcontentloaded' });
+    const pw = page.locator('input[type="password"]').first();
+    await pw.waitFor({ timeout: 30000 }).catch(() => {});
+    if (await pw.count() > 0) { await pw.fill('render-test'); await pw.press('Enter'); }
+    await page.waitForSelector('[data-pnl-card]', { timeout: 30000 }).catch(() => {});
+    await page.waitForTimeout(4000);
+    mode = 'fail';
+    await page.clock.setFixedTime(new Date('2026-12-22T14:05:00+08:00'));
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await page.waitForTimeout(3000);
+    const cardAfterFail = await page.locator('[data-daily-confirm="inject"]').count();
+    mode = 'ok';
+    await page.clock.setFixedTime(new Date('2026-12-22T14:06:10+08:00'));
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await page.waitForSelector('[data-daily-confirm="inject"]', { timeout: 20000 }).catch(() => {});
+    const cardAfterRetry = await page.locator('[data-daily-confirm="inject"]').count();
+    await ctx.close();
+    chk('收盤後重抓失敗 → 不跳卡片', failed >= 1 && cardAfterFail === 0, `failed ${failed} card ${cardAfterFail}`);
+    chk('一分鐘後回到畫面 → 再試成功、跳出卡片①', cardAfterRetry === 1);
+  }
   /* ④ 現金護城河關頁補送（2026-12-22）：輸入後 600ms 內關頁 → 用 sendBeacon 立刻送出最新值，且不重複送 */
   {
     const calls = [];
