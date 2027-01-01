@@ -20,7 +20,7 @@ const chk = (n, a, e) => {
 const slice = (from, to) => { const i = H.indexOf(from); if (i < 0) throw new Error('anchor missing: ' + from); return H.slice(i, H.indexOf(to, i + from.length)); };
 
 const M = eval(slice('    const PNL_RANGES', '    const MonthlyPnlCard')
-  + '; ({ buildMonthlyPnl, buildMonthDetails, pnlDayTs, PNL_RANGES, PNL_RANGE_KEY })');
+  + '; ({ buildMonthlyPnl, buildMonthDetails, buildDailyCalendar, pnlDayTs, PNL_RANGES, PNL_RANGE_KEY })');
 const TODAY = new Date(2026, 0, 15);
 
 const asset = [
@@ -111,6 +111,38 @@ chk('3月 美股變動', MD['2024-03'].delta.us, -20000);
 chk('3月 加密變動', MD['2024-03'].delta.cr, 20000);
 chk('3月 總資產變動＝每月損益', MD['2024-03'].delta.total, M.buildMonthlyPnl(DR, '2024', TODAY).months[2].pnl);
 chk('缺欄位視為 0', M.buildMonthDetails([{ 日期: '2024/05/01', 總資產: 10 }])['2024-05'].close.us, 0);
+
+
+console.log('【每日損益月曆】');
+const DC = [
+  { 日期: '2026/11/27', 總資產: 1000000 },
+  { 日期: '2026/12/01', 總資產: 1020000 },
+  { 日期: '2026/12/01', 總資產: 1050000 },
+  { 日期: '2026/12/03', 總資產: 1000000 },
+  { 日期: '2026/12/06', 總資產: 990000 },
+  { 日期: '20261231',   總資產: 1100000 }
+];
+const C12 = M.buildDailyCalendar(DC, 2026, 12);
+const cellOf = (C, label) => { for (const w of C.weeks) for (const c of w.cells) if (c.inMonth && c.label === label) return c; return null; };
+chk('週數（12月）', C12.weeks.length, 5);
+chk('第一週從 11/30 週一開始', C12.weeks[0].cells[0].label, '11/30');
+chk('11/30 不屬本月', C12.weeks[0].cells[0].inMonth, false);
+chk('同日取最後一筆', cellOf(C12, '12/1').rec.total, 1050000);
+chk('12/1 損益對前一筆(11/27)', cellOf(C12, '12/1').rec.pnl, 50000);
+chk('12/3 損益對 12/1', cellOf(C12, '12/3').rec.pnl, -50000);
+chk('無紀錄日為 null', cellOf(C12, '12/2').rec, null);
+chk('第一週週損益含週日 12/6', C12.weeks[0].pnl, -10000);
+chk('12/31 對 12/6', cellOf(C12, '12/31').rec.pnl, 110000);
+chk('月損益', C12.monthSpan.pnl, 100000);
+chk('月報酬率', C12.monthSpan.ret.toFixed(4), '0.1000');
+chk('最早月份', C12.firstYm.y + '-' + C12.firstYm.m, '2026-11');
+chk('最新月份', C12.lastYm.y + '-' + C12.lastYm.m, '2026-12');
+const C11 = M.buildDailyCalendar(DC, 2026, 11);
+chk('第一筆無前期 → 損益 null', cellOf(C11, '11/27').rec.pnl, null);
+chk('無前期月損益 null', C11.monthSpan.pnl, null);
+chk('無紀錄月份', M.buildDailyCalendar(DC, 2026, 10).monthSpan.has, false);
+const dcBefore = JSON.stringify(DC); M.buildDailyCalendar(DC, 2026, 12);
+chk('不改輸入陣列（月曆）', JSON.stringify(DC) === dcBefore, true);
 
 console.log('【其他】');
 const before = JSON.stringify(asset);
