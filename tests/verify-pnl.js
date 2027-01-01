@@ -20,7 +20,7 @@ const chk = (n, a, e) => {
 const slice = (from, to) => { const i = H.indexOf(from); if (i < 0) throw new Error('anchor missing: ' + from); return H.slice(i, H.indexOf(to, i + from.length)); };
 
 const M = eval(slice('    const PNL_RANGES', '    const MonthlyPnlCard')
-  + '; ({ buildMonthlyPnl, buildMonthDetails, buildDailyCalendar, buildAnnualReport, pnlDayTs, PNL_RANGES, PNL_RANGE_KEY })');
+  + '; ({ buildMonthlyPnl, buildMonthDetails, buildDailyCalendar, buildAnnualReport, scoreAnnualReport, pnlDayTs, PNL_RANGES, PNL_RANGE_KEY })');
 const TODAY = new Date(2026, 0, 15);
 
 const asset = [
@@ -175,6 +175,16 @@ chk('無紀錄年份', M.buildAnnualReport(AR, 2024, new Date(2027, 0, 1)).has, 
 const Y25 = M.buildAnnualReport(AR, 2025, new Date(2027, 0, 1));
 chk('首年無前期 → partial', Y25.partial, true);
 chk('首年第一筆不算里程碑', Y25.milestones.length, 0);
+console.log('【年度評分 scoreAnnualReport】');
+const SC = M.scoreAnnualReport({ has: true, growthRet: 0.5, trueRet: 0.25, excess: 0.1, drawdown: null, monthStats: { winRate: 1 } });
+chk('全滿 → 100 分 S', SC.total + SC.grade, '100S');
+const SC2 = M.scoreAnnualReport({ has: true, growthRet: 0.25, trueRet: 0.125, excess: 0, drawdown: { depth: -0.2 }, monthStats: { winRate: 0.5 } });
+chk('各項一半 → 50 分 D', SC2.total + SC2.grade, '50D');
+const SC3 = M.scoreAnnualReport({ has: true, growthRet: 0.5, trueRet: null, excess: null, drawdown: null, monthStats: { winRate: 1 } });
+chk('缺兩項 → 權重重分仍 100', SC3.total, 100);
+chk('缺資料項標 null', SC3.items[1].pts, null);
+chk('負報酬不扣成負分', M.scoreAnnualReport({ has: true, growthRet: -0.3, trueRet: -0.3, excess: -0.5, drawdown: { depth: -0.6 }, monthStats: { winRate: 0 } }).total, 0);
+chk('無資料 → null', M.scoreAnnualReport({ has: false }), null);
 chk('不改輸入陣列（月曆）', JSON.stringify(DC) === dcBefore, true);
 
 console.log('【其他】');

@@ -447,7 +447,7 @@
     const { useState, useEffect, useRef, useMemo, Fragment } = React;
 
     // 網頁版本時間：每次改版務必手動更新（不是頁面載入時間，是程式碼最後修改時間）
-    const APP_VERSION = '2027/01/01 10:03';
+    const APP_VERSION = '2027/01/01 10:41';
 
     /* ===================================================================
        共用工具
@@ -8376,6 +8376,27 @@ Build the wall first. Attack second.`)}
         daily, bestDay, worstDay, drawdown, parts, milestones: milestones.slice(-8), recordDays: inYear.length };
     }
 
+    // 2027-01-01 年度成績單評分（Claude 擬定，Boss 可調）：五項加權共 100 分，缺資料的項目不計、權重按比例分給其他項。
+    // 資產成長 25：0%→0、50%+→滿；扣本金進出報酬 25：0%→0、25%+→滿；vs 大盤 20：−10%→0、0→10、+10%+→滿；
+    // 最大回撤 20：0→滿、每回撤 1% 扣 0.5 分、−40%→0；月勝率 10：勝率×10。等第 S≥90、A≥80、B≥70、C≥60、D<60。
+    function scoreAnnualReport(R) {
+      if (!R || !R.has) return null;
+      const clamp = (v) => Math.max(0, Math.min(1, v));
+      const items = [
+        { key: 'growth', label: '資產成長', w: 25, r: R.growthRet == null ? null : clamp(R.growthRet / 0.5) },
+        { key: 'true', label: '投資報酬', w: 25, r: R.trueRet == null ? null : clamp(R.trueRet / 0.25) },
+        { key: 'excess', label: 'vs 大盤', w: 20, r: R.excess == null ? null : clamp((R.excess + 0.1) / 0.2) },
+        { key: 'dd', label: '回撤控制', w: 20, r: clamp(1 + (R.drawdown ? R.drawdown.depth : 0) / 0.4) },
+        { key: 'win', label: '月勝率', w: 10, r: R.monthStats && R.monthStats.winRate != null ? clamp(R.monthStats.winRate) : null }
+      ];
+      const usedW = items.filter(i => i.r != null).reduce((s, i) => s + i.w, 0);
+      if (!usedW) return null;
+      items.forEach(i => { i.max = i.r == null ? 0 : i.w / usedW * 100; i.pts = i.r == null ? null : i.r * i.max; });
+      const total = Math.round(items.reduce((s, i) => s + (i.pts || 0), 0));
+      const grade = total >= 90 ? 'S' : total >= 80 ? 'A' : total >= 70 ? 'B' : total >= 60 ? 'C' : 'D';
+      return { total, grade, items };
+    }
+
     const MonthlyPnlCard = ({ data, cacheStatus }) => {
         const [open, setOpen] = useState(false);
         const [range, setRange] = useState(() => { const v = safeGetStorage(PNL_RANGE_KEY, 'last12'); return PNL_RANGES.includes(v) ? v : 'last12'; });
@@ -8594,6 +8615,7 @@ Build the wall first. Attack second.`)}
         const [year, setYear] = useState(null);
         const y = year || defY;
         const R = useMemo(() => open ? buildAnnualReport(data, y, new Date()) : null, [data, y, open]);
+        const S = useMemo(() => scoreAnnualReport(R), [R]);
         const money = (v) => (v > 0 ? '+' : '') + Math.round(v).toLocaleString();
         const wan = (v) => (v > 0 ? '+' : '') + (v / 10000).toFixed(1) + '萬';
         const pct = (v) => v == null ? '—' : (v > 0 ? '+' : '') + (v * 100).toFixed(1) + '%';
@@ -8655,6 +8677,22 @@ Build the wall first. Attack second.`)}
                 {open && R && !R.has && <div className="mt-4 text-sm text-slate-500">{y} 年沒有紀錄</div>}
                 {open && R && R.has && (
                     <div data-annual-body="1">
+                        {S && (
+                            <div className="mt-5 rounded-xl p-4 border border-amber-400/40 bg-gradient-to-br from-amber-50 to-white dark:from-amber-500/10 dark:to-black/40 flex items-center gap-4" data-annual-score="1">
+                                <div className="text-center shrink-0">
+                                    <div className="font-mono font-extrabold text-5xl md:text-6xl text-amber-500" style={{ textShadow: '0 0 14px rgba(245,158,11,0.45)' }}>{S.grade}</div>
+                                    <div className="font-mono font-bold text-slate-700 dark:text-amber-300">{S.total} 分</div>
+                                </div>
+                                <div className="flex-1 space-y-1.5 min-w-0">
+                                    {S.items.map(i => (
+                                        <div key={i.key} className="text-xs font-mono">
+                                            <div className="flex justify-between"><span className="text-slate-600 dark:text-slate-300">{i.label}</span><span className="font-bold text-slate-800 dark:text-amber-200">{i.pts == null ? '無資料' : i.pts.toFixed(1) + ' / ' + i.max.toFixed(0)}</span></div>
+                                            <div className="h-1.5 rounded-full bg-slate-200/70 dark:bg-slate-800 overflow-hidden"><div className="h-full rounded-full bg-amber-500" style={{ width: (i.r == null ? 0 : i.r * 100) + '%' }}></div></div>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                        )}
                         {section('總成績', (
                             <div>
                                 <div className="rounded-xl p-4 md:p-5 border border-slate-200 dark:border-amber-400/20 bg-gradient-to-br from-slate-50 to-white dark:from-slate-900/70 dark:to-black/50 text-center">
@@ -8734,7 +8772,7 @@ Build the wall first. Attack second.`)}
                             </div>
                         ))}
                         <div className="text-xs text-slate-500 dark:text-amber-600/80 mt-6 leading-relaxed">
-                            總資產成長含入金與增貸。扣本金進出報酬、vs 大盤與資料庫年度超額同一套規則（單筆變動超過 15% 或手動清單視為本金進出）。最大回撤、最佳／最差單日也排除本金進出日。
+                            評分：資產成長 25（50% 滿分）、投資報酬 25（25% 滿分）、vs 大盤 20（+10% 滿分）、回撤控制 20（每回撤 1% 扣 0.5）、月勝率 10；缺資料的項目不計，權重分給其他項。S≥90、A≥80、B≥70、C≥60。<br />總資產成長含入金與增貸。扣本金進出報酬、vs 大盤與資料庫年度超額同一套規則（單筆變動超過 15% 或手動清單視為本金進出）。最大回撤、最佳／最差單日也排除本金進出日。
                         </div>
                     </div>
                 )}
