@@ -447,7 +447,7 @@
     const { useState, useEffect, useRef, useMemo, Fragment } = React;
 
     // 網頁版本時間：每次改版務必手動更新（不是頁面載入時間，是程式碼最後修改時間）
-    const APP_VERSION = '2026/12/28 16:59';
+    const APP_VERSION = '2027/01/01 09:17';
 
     /* ===================================================================
        共用工具
@@ -8230,6 +8230,50 @@ Build the wall first. Attack second.`)}
       return out;
     }
 
+    // 2027-01-01 每日損益月曆熱力圖：指定年月 → 每週（一～五）格子＋週損益＋月損益。
+    // 同日多筆取最後一筆；損益 = 當日總資產 − 前一個有紀錄日的總資產（同每月損益口徑，含入金、增貸）。
+    // 週／月損益 = 區間內最後一筆 − 區間開始前最後一筆；週六日的紀錄不顯示格子，但算進週損益。純函式。
+    function buildDailyCalendar(assetRecords, year, month) {
+      const recs = (Array.isArray(assetRecords) ? assetRecords : []).map((r, i) => ({
+        ts: pnlDayTs(r && r.日期), total: Number(r && r.總資產), i
+      })).filter(r => Number.isFinite(r.ts) && Number.isFinite(r.total)).sort((x, y) => x.ts - y.ts || x.i - y.i);
+      const dayMap = new Map();
+      recs.forEach(r => dayMap.set(r.ts, r.total));
+      const days = [...dayMap.keys()].sort((a, b) => a - b);
+      const lastBefore = (ts) => { let v = null; for (const d of days) { if (d < ts) v = dayMap.get(d); else break; } return v; };
+      const lastIn = (a, b) => { let v = null; for (const d of days) { if (d >= a && d <= b) v = dayMap.get(d); else if (d > b) break; } return v; };
+      const span = (a, b) => {
+        const close = lastIn(a, b), open = lastBefore(a);
+        if (close == null || open == null) return { has: close != null, pnl: null, ret: null };
+        return { has: true, pnl: close - open, ret: open > 0 ? (close - open) / open : null };
+      };
+      const mStart = new Date(year, month - 1, 1).getTime();
+      const mEnd = new Date(year, month, 0).getTime();
+      const first = new Date(year, month - 1, 1);
+      let mon = new Date(year, month - 1, 1 - ((first.getDay() + 6) % 7));
+      const weeks = [];
+      while (mon.getTime() <= mEnd) {
+        const cells = [];
+        for (let k = 0; k < 5; k++) {
+          const d = new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + k);
+          const ts = d.getTime();
+          const inMonth = ts >= mStart && ts <= mEnd;
+          let rec = null;
+          if (inMonth && dayMap.has(ts)) {
+            const total = dayMap.get(ts), prev = lastBefore(ts);
+            rec = { total, pnl: prev == null ? null : total - prev, ret: prev != null && prev > 0 ? (total - prev) / prev : null };
+          }
+          cells.push({ label: (d.getMonth() + 1) + '/' + d.getDate(), inMonth, rec });
+        }
+        const sun = new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + 6).getTime();
+        weeks.push({ cells, ...span(Math.max(mon.getTime(), mStart), Math.min(sun, mEnd)) });
+        mon = new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + 7);
+      }
+      const ymOf = (ts) => { const d = new Date(ts); return { y: d.getFullYear(), m: d.getMonth() + 1 }; };
+      return { year, month, weeks, monthSpan: span(mStart, mEnd),
+        firstYm: days.length ? ymOf(days[0]) : null, lastYm: days.length ? ymOf(days[days.length - 1]) : null };
+    }
+
     const MonthlyPnlCard = ({ data, cacheStatus }) => {
         const [open, setOpen] = useState(false);
         const [range, setRange] = useState(() => { const v = safeGetStorage(PNL_RANGE_KEY, 'last12'); return PNL_RANGES.includes(v) ? v : 'last12'; });
@@ -8356,6 +8400,74 @@ Build the wall first. Attack second.`)}
     };
 
     /* 2026-12-22 每月損益・月份明細卡片輪播（彈出視窗）：點清單列或柱子開啟，左右滑看前後月份。純呈現。 */
+    const DailyPnlCalendarCard = ({ data }) => {
+        const [open, setOpen] = useState(false);
+        const [ym, setYm] = useState(null);
+        const latest = useMemo(() => open ? buildDailyCalendar(data, 2000, 1).lastYm : null, [data, open]);
+        const cur = ym || latest;
+        const cal = useMemo(() => open && cur ? buildDailyCalendar(data, cur.y, cur.m) : null, [data, open, cur && cur.y, cur && cur.m]);
+        const idxOf = (v) => v ? v.y * 12 + v.m - 1 : null;
+        const canPrev = cal && cal.firstYm && idxOf(cur) > idxOf(cal.firstYm);
+        const canNext = cal && cal.lastYm && idxOf(cur) < idxOf(cal.lastYm);
+        const shift = (n) => { const i = idxOf(cur) + n; setYm({ y: Math.floor(i / 12), m: i % 12 + 1 }); };
+        const wan = (v) => (v > 0 ? '+' : '') + (v / 10000).toFixed(1) + '萬';
+        const pct = (v) => v == null ? '' : (v > 0 ? '+' : '') + (v * 100).toFixed(2) + '%';
+        const tone = (v) => v > 0 ? 'text-red-500' : v < 0 ? 'text-green-500' : 'text-slate-400';
+        const bg = (ret) => {
+            if (ret == null) return undefined;
+            const a = 0.12 + 0.55 * Math.min(Math.abs(ret) / 0.06, 1);
+            return ret > 0 ? 'rgba(244,63,94,' + a + ')' : ret < 0 ? 'rgba(16,185,129,' + a + ')' : 'rgba(148,163,184,0.15)';
+        };
+        const ms = cal && cal.monthSpan;
+        return (
+            <div className="glass-card p-5 md:p-8 rounded-2xl shadow-lg border border-slate-200 dark:border-transparent relative z-10" data-daily-cal="1">
+                <button type="button" onClick={() => setOpen(o => !o)} className="w-full flex justify-between items-center text-left gap-3">
+                    <h3 className="text-xl md:text-2xl font-mono text-slate-800 dark:text-amber-600 uppercase tracking-wide md:tracking-widest font-extrabold whitespace-nowrap">每日損益月曆</h3>
+                    <span className="font-mono text-lg text-slate-500 dark:text-amber-500 whitespace-nowrap">{open ? '▲' : '▼'}<span className="hidden md:inline">{open ? ' 收合' : ' 展開'}</span></span>
+                </button>
+                {open && !cur && <div className="mt-4 text-sm text-slate-500">尚無紀錄</div>}
+                {open && cal && (
+                    <div className="mt-5">
+                        <div className="flex items-center justify-between gap-2 mb-3">
+                            <button type="button" disabled={!canPrev} onClick={() => shift(-1)} className="px-3 py-1 rounded-lg border border-slate-300 dark:border-amber-600/60 font-mono font-bold disabled:opacity-30">◀</button>
+                            <div className="text-center font-mono">
+                                <div className="font-extrabold text-slate-800 dark:text-amber-300">{cal.year}/{String(cal.month).padStart(2, '0')}</div>
+                                <div className={'text-sm font-bold ' + (ms.pnl == null ? 'text-slate-400' : tone(ms.pnl))} data-daily-month-pnl="1">
+                                    {ms.pnl == null ? (ms.has ? '月損益：無前期資料' : '本月無紀錄') : '月損益 ' + (ms.pnl > 0 ? '+' : '') + Math.round(ms.pnl).toLocaleString() + '　' + pct(ms.ret)}
+                                </div>
+                            </div>
+                            <button type="button" disabled={!canNext} onClick={() => shift(1)} className="px-3 py-1 rounded-lg border border-slate-300 dark:border-amber-600/60 font-mono font-bold disabled:opacity-30">▶</button>
+                        </div>
+                        <div className="grid gap-1 text-center font-mono" style={{ gridTemplateColumns: 'repeat(5, minmax(0, 1fr)) minmax(0, 1.1fr)' }}>
+                            {['一', '二', '三', '四', '五', '週損益'].map(h => <div key={h} className="text-xs text-slate-500 dark:text-amber-600/80 py-1">{h}</div>)}
+                            {cal.weeks.map((w, wi) => (
+                                <React.Fragment key={wi}>
+                                    {w.cells.map((c, ci) => (
+                                        <div key={ci} className={'rounded-md p-1 min-h-[3.5rem] flex flex-col justify-center leading-tight ' + (c.inMonth ? 'border border-slate-200 dark:border-amber-400/10' : 'opacity-0')}
+                                             style={{ background: c.rec ? bg(c.rec.ret) : undefined }}>
+                                            <div className="text-[10px] text-slate-500 dark:text-slate-400">{c.label}</div>
+                                            {c.rec && <>
+                                                <div className="hidden sm:block text-[10px] text-slate-600 dark:text-slate-300">{(c.rec.total / 10000).toFixed(1)}萬</div>
+                                                <div className="text-[11px] font-bold text-slate-900 dark:text-white">{c.rec.pnl == null ? '—' : wan(c.rec.pnl)}</div>
+                                                <div className="text-[10px] text-slate-800 dark:text-slate-100">{pct(c.rec.ret)}</div>
+                                            </>}
+                                        </div>
+                                    ))}
+                                    <div className="rounded-md p-1 min-h-[3.5rem] flex flex-col justify-center leading-tight border border-slate-300 dark:border-amber-400/20"
+                                         style={{ background: w.pnl == null ? undefined : bg(w.ret) }}>
+                                        <div className="text-[11px] font-bold text-slate-900 dark:text-white">{w.pnl == null ? '' : wan(w.pnl)}</div>
+                                        <div className="text-[10px] text-slate-800 dark:text-slate-100">{pct(w.ret)}</div>
+                                    </div>
+                                </React.Fragment>
+                            ))}
+                        </div>
+                        <div className="text-xs text-slate-500 dark:text-amber-600/80 mt-3 leading-relaxed">紅漲綠跌，顏色越深漲跌越大。損益 = 當日總資產 − 前一個有紀錄日；含入金、增貸，未扣借款。沒記錄的日子留白。</div>
+                    </div>
+                )}
+            </div>
+        );
+    };
+
     const PnlMonthDetail = ({ months, details, startYm, onClose, fmt, pct, tone }) => {
         const list = months.filter(m => m.status === 'ok' && details[m.ym]);
         const [idx, setIdx] = useState(() => Math.max(0, list.findIndex(m => m.ym === startYm)));
@@ -9989,6 +10101,8 @@ Build the wall first. Attack second.`)}
                 </div>
 
                 <MonthlyPnlCard data={data} cacheStatus={cacheStatus} />
+
+                <DailyPnlCalendarCard data={data} />
 
                 <div className="glass-card p-10 rounded-2xl stagger-3 relative z-10 overflow-hidden group shadow-lg border border-slate-200 dark:border-transparent">
                     <h3 className="text-3xl font-mono text-slate-800 dark:text-amber-600 mb-8 uppercase tracking-widest font-extrabold relative z-10 vibe-hover-text">資料庫 Archives</h3>
