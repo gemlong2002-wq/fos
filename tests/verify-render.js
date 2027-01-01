@@ -8,7 +8,7 @@
      → 不會碰到任何真實後端，也不會送出任何寫入。
    - 假資料全是整數示範值，非真實部位。
    - 流程：開頁 → 解鎖遮罩輸入假密碼 → 三個分頁都切一遍 →
-     ASSET 展開每月損益、點柱子開月份明細 → 檢查沒有未攔截例外、沒有 React 錯誤、畫面有內容。
+     ASSET 展開每月損益、點柱子切到每日熱力圖、按部位明細開月份明細 → 檢查沒有未攔截例外、沒有 React 錯誤、畫面有內容。
    本機執行若無 Playwright 瀏覽器，可設 PW_CHROMIUM_PATH 指向既有 chromium。
    ============================================================ */
 const fs = require('fs');
@@ -170,8 +170,13 @@ const chk = (n, ok, detail) => { count++; if (!ok) fail++; console.log('   ', n.
         chk('手機第一下顯示數字標籤', await page.locator('[data-pnl-tip]').count() > 0);
         await touchTap();
       } else { await bar.click(); }
+      // 2027-01-01 併卡：點柱子切到「日」檢視（該月熱力圖），再按「部位明細」開月份明細
+      await page.waitForSelector('[data-daily-month-pnl]', { timeout: 5000 }).catch(() => {});
+      chk('點柱子切到該月每日熱力圖', await page.locator('[data-daily-month-pnl]').count() > 0);
+      const detailBtn = page.locator('[data-daily-detail]').first();
+      if (await detailBtn.count()) await detailBtn.click().catch(() => {});
       await page.waitForSelector('[data-pnl-detail]', { timeout: 5000 }).catch(() => {});
-      chk('點柱子開啟月份明細', await page.locator('[data-pnl-detail]').count() > 0);
+      chk('按部位明細開啟月份明細', await page.locator('[data-pnl-detail]').count() > 0);
       await page.keyboard.press('Escape'); await page.waitForTimeout(300);
     }
     await ctx.close();
