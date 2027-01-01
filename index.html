@@ -447,7 +447,7 @@
     const { useState, useEffect, useRef, useMemo, Fragment } = React;
 
     // 網頁版本時間：每次改版務必手動更新（不是頁面載入時間，是程式碼最後修改時間）
-    const APP_VERSION = '2027/01/01 09:48';
+    const APP_VERSION = '2027/01/01 10:03';
 
     /* ===================================================================
        共用工具
@@ -8274,6 +8274,108 @@ Build the wall first. Attack second.`)}
         firstYm: days.length ? ymOf(days[0]) : null, lastYm: days.length ? ymOf(days[days.length - 1]) : null };
     }
 
+    // 2027-01-01 年度成績單：指定年份 → 總成績／月份表現／全年熱力圖／部位貢獻／風險體檢。純函式。
+    // 資產成長 = 年底總資產 − 上年底總資產（含入金、增貸）。
+    // 真實報酬 = 逐筆 myChange（bmAlpha + bmMix）連乘，排除本金進出（EXCLUDED_CAPITAL_DATES 或單筆 |變動| > 15%），
+    //   與資料庫 Archives 年度超額同一套規則；未滿 15% 的小額入金無法自動辨識，仍會算進去。
+    // 最大回撤以「排除本金進出」的日報酬連乘指數計算（不受入金、出金干擾）。
+    function buildAnnualReport(assetRecords, year, today) {
+      const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+      const digits = (v) => String(v == null ? '' : v).replace(/\D/g, '').slice(0, 8);
+      const excludedSet = (typeof EXCLUDED_CAPITAL_DATES !== 'undefined') ? EXCLUDED_CAPITAL_DATES : new Set();
+      const threshold = (typeof CAPITAL_FLOW_THRESHOLD !== 'undefined') ? CAPITAL_FLOW_THRESHOLD : 15;
+      const recs = (Array.isArray(assetRecords) ? assetRecords : []).map((r, i) => ({
+        ts: pnlDayTs(r && r.日期), total: Number(r && r.總資產), i, raw: r,
+        tw: num(r && r.台股), us: num(r && r.美股), cr: num(r && r.加密貨幣)
+      })).filter(r => Number.isFinite(r.ts) && Number.isFinite(r.total)).sort((x, y) => x.ts - y.ts || x.i - y.i);
+      const years = [...new Set(recs.map(r => new Date(r.ts).getFullYear()))].sort((a, b) => a - b);
+      const yStart = new Date(year, 0, 1).getTime(), yEnd = new Date(year, 11, 31).getTime();
+      const dayMap = new Map();                       // 同日多筆取最後一筆
+      recs.forEach(r => dayMap.set(r.ts, r));
+      const days = [...dayMap.keys()].sort((a, b) => a - b);
+      const inYear = days.filter(d => d >= yStart && d <= yEnd).map(d => dayMap.get(d));
+      const beforeDays = days.filter(d => d < yStart);
+      const prevEnd = beforeDays.length ? dayMap.get(beforeDays[beforeDays.length - 1]) : null;
+      const fmtD = (ts) => { const d = new Date(ts); return d.getFullYear() + '/' + String(d.getMonth() + 1).padStart(2, '0') + '/' + String(d.getDate()).padStart(2, '0'); };
+      if (!inYear.length) return { year, years, has: false };
+      const open = prevEnd || inYear[0], close = inYear[inYear.length - 1];
+
+      // 真實報酬（同 Archives）：逐筆原始紀錄
+      let myF = 1, bmF = 1, cnt = 0, excluded = 0;
+      recs.filter(r => r.ts >= yStart && r.ts <= yEnd).forEach(r => {
+        const a = r.raw && r.raw.bmAlpha, m = r.raw && r.raw.bmMix;
+        if (a == null || a === '' || m == null || m === '') return;
+        const A = Number(a), Mx = Number(m);
+        if (!Number.isFinite(A) || !Number.isFinite(Mx)) return;
+        if (excludedSet.has(digits(r.raw.日期)) || Math.abs(A + Mx) > threshold) { excluded++; return; }
+        myF *= 1 + (A + Mx) / 100; bmF *= 1 + Mx / 100; cnt++;
+      });
+      const trueRet = cnt ? myF - 1 : null, bmRet = cnt ? bmF - 1 : null, excess = cnt ? myF / bmF - 1 : null;
+
+      // 每日損益、熱力圖、最佳／最差日、回撤指數
+      const daily = [];
+      let prev = prevEnd, idx = 1, peak = { v: 1, ts: prevEnd ? prevEnd.ts : inYear[0].ts }, dd = null;
+      inYear.forEach(r => {
+        const pnl = prev ? r.total - prev.total : null;
+        const ret = prev && prev.total > 0 ? pnl / prev.total : null;
+        const flow = ret != null && (Math.abs(ret * 100) > threshold || excludedSet.has(digits(r.raw && r.raw.日期)));
+        daily.push({ ts: r.ts, date: fmtD(r.ts), total: r.total, pnl, ret, flow });
+        if (ret != null && !flow) idx *= 1 + ret;
+        if (idx > peak.v) peak = { v: idx, ts: r.ts };
+        const d = idx / peak.v - 1;
+        if (!dd || d < dd.depth) dd = { depth: d, peakTs: peak.ts, troughTs: r.ts, peakV: peak.v };
+        prev = r;
+      });
+      let drawdown = null;
+      if (dd && dd.depth < 0) {
+        let rec = null, v = 1, pk = 1;
+        // 重新走一次指數，找谷底之後第一次回到峰值的日期
+        let p2 = prevEnd;
+        for (const r of inYear) {
+          const ret = p2 && p2.total > 0 ? (r.total - p2.total) / p2.total : null;
+          const flow = ret != null && (Math.abs(ret * 100) > threshold || excludedSet.has(digits(r.raw && r.raw.日期)));
+          if (ret != null && !flow) v *= 1 + ret;
+          if (r.ts > dd.troughTs && v >= dd.peakV - 1e-12 && !rec) rec = r.ts;
+          p2 = r;
+        }
+        drawdown = { depth: dd.depth, peak: fmtD(dd.peakTs), trough: fmtD(dd.troughTs),
+          days: Math.round((dd.troughTs - dd.peakTs) / 86400000), recovered: rec ? fmtD(rec) : null };
+      }
+      const real = daily.filter(d => d.pnl != null && !d.flow);
+      let bestDay = null, worstDay = null;
+      real.forEach(d => { if (!bestDay || d.pnl > bestDay.pnl) bestDay = d; if (!worstDay || d.pnl < worstDay.pnl) worstDay = d; });
+      if (bestDay && bestDay.pnl <= 0) bestDay = null;
+      if (worstDay && worstDay.pnl >= 0) worstDay = null;
+
+      // 月份表現（沿用每月損益）
+      const M = buildMonthlyPnl(assetRecords, String(year), today instanceof Date ? today : new Date());
+      let streak = 0, best = 0, bestEnd = null;
+      M.months.forEach(m => { if (m.status === 'ok' && m.pnl > 0) { streak++; if (streak > best) { best = streak; bestEnd = m.ym; } } else if (m.status === 'ok') streak = 0; });
+
+      // 部位貢獻
+      const parts = [['台股', 'tw'], ['美股', 'us'], ['加密', 'cr']].map(([label, k]) => ({ label, key: k, open: open[k], close: close[k], delta: close[k] - open[k] }));
+
+      // 里程碑：年內首次站上、且以前從沒到過的整百萬關卡
+      const priorMax = beforeDays.reduce((s, d) => Math.max(s, dayMap.get(d).total), -Infinity);
+      const milestones = [];
+      let runMax = Number.isFinite(priorMax) ? priorMax : inYear[0].total;   // 沒有前期紀錄：第一筆本身不算里程碑
+      inYear.forEach(r => {
+        const lv = Math.floor(r.total / 1000000) * 1000000;
+        if (lv > 0 && r.total > runMax) {
+          const startLv = Number.isFinite(runMax) ? Math.floor(runMax / 1000000) * 1000000 + 1000000 : lv;
+          for (let x = startLv; x <= lv; x += 1000000) milestones.push({ level: x, date: fmtD(r.ts) });
+          runMax = r.total;
+        }
+      });
+
+      return { year, years, has: true, partial: !prevEnd,
+        open: { date: fmtD(open.ts), total: open.total }, close: { date: fmtD(close.ts), total: close.total },
+        growth: close.total - open.total, growthRet: open.total > 0 ? (close.total - open.total) / open.total : null,
+        trueRet, bmRet, excess, benchCount: cnt, excluded,
+        months: M.months, monthStats: M.stats, winStreak: best, winStreakEnd: bestEnd,
+        daily, bestDay, worstDay, drawdown, parts, milestones: milestones.slice(-8), recordDays: inYear.length };
+    }
+
     const MonthlyPnlCard = ({ data, cacheStatus }) => {
         const [open, setOpen] = useState(false);
         const [range, setRange] = useState(() => { const v = safeGetStorage(PNL_RANGE_KEY, 'last12'); return PNL_RANGES.includes(v) ? v : 'last12'; });
@@ -8476,6 +8578,164 @@ Build the wall first. Attack second.`)}
                             ))}
                         </div>
                         <div className="text-xs text-slate-500 dark:text-amber-600/80 mt-3 leading-relaxed">紅漲綠跌，顏色越深漲跌越大。損益 = 當日總資產 − 前一個有紀錄日；含入金、增貸，未扣借款。沒記錄的日子留白。</div>
+                    </div>
+                )}
+            </div>
+        );
+    };
+
+    /* 2027-01-01 年度成績單：總資產頁，可選年份。主數字＝總資產成長（含入金、增貸，Boss 定案）；
+       扣本金進出的報酬與 vs 大盤列為參考。純呈現，資料來自 buildAnnualReport。 */
+    const AnnualReportCard = ({ data }) => {
+        const [open, setOpen] = useState(false);
+        const nowY = new Date().getFullYear();
+        const years = useMemo(() => buildAnnualReport(data, nowY).years || [], [data, nowY]);
+        const defY = years.filter(y => y < nowY).slice(-1)[0] || years.slice(-1)[0] || nowY;
+        const [year, setYear] = useState(null);
+        const y = year || defY;
+        const R = useMemo(() => open ? buildAnnualReport(data, y, new Date()) : null, [data, y, open]);
+        const money = (v) => (v > 0 ? '+' : '') + Math.round(v).toLocaleString();
+        const wan = (v) => (v > 0 ? '+' : '') + (v / 10000).toFixed(1) + '萬';
+        const pct = (v) => v == null ? '—' : (v > 0 ? '+' : '') + (v * 100).toFixed(1) + '%';
+        const tone = (v) => v > 0 ? 'text-red-500' : v < 0 ? 'text-green-500' : 'text-slate-400';
+        const bg = (ret) => {
+            if (ret == null) return 'rgba(148,163,184,0.18)';
+            const a = 0.15 + 0.7 * Math.min(Math.abs(ret) / 0.04, 1);
+            return ret > 0 ? 'rgba(244,63,94,' + a + ')' : ret < 0 ? 'rgba(16,185,129,' + a + ')' : 'rgba(148,163,184,0.3)';
+        };
+        const tile = (label, main, sub, cls) => (
+            <div className="mini-card-frost p-3 md:p-4 rounded-xl border border-slate-200 dark:border-amber-400/15">
+                <div className="text-[11px] tracking-widest text-slate-500 dark:text-amber-600/90">{label}</div>
+                <div className={'mt-1 font-mono font-extrabold text-base sm:text-lg md:text-2xl whitespace-nowrap ' + (cls || 'text-slate-800 dark:text-amber-300')}>{main}</div>
+                {sub ? <div className="mt-0.5 text-xs font-mono text-slate-500 dark:text-slate-400">{sub}</div> : null}
+            </div>
+        );
+        const section = (title, body) => (
+            <div className="mt-6">
+                <div className="text-sm font-extrabold tracking-widest text-slate-600 dark:text-amber-500 mb-3">{title}</div>
+                {body}
+            </div>
+        );
+        // 全年熱力圖：週為欄、週一～週五為列
+        const heat = useMemo(() => {
+            if (!R || !R.has) return null;
+            const map = new Map(R.daily.map(d => [d.ts, d]));
+            const first = new Date(y, 0, 1);
+            let mon = new Date(y, 0, 1 - ((first.getDay() + 6) % 7));
+            const end = new Date(y, 11, 31).getTime();
+            const cols = [];
+            while (mon.getTime() <= end) {
+                const cells = [];
+                for (let k = 0; k < 5; k++) {
+                    const d = new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + k);
+                    const inY = d.getFullYear() === y;
+                    cells.push({ inY, rec: inY ? map.get(d.getTime()) || null : null, key: d.getTime(), mLabel: inY && d.getDate() <= 7 && k === 0 ? (d.getMonth() + 1) : null });
+                }
+                cols.push(cells);
+                mon = new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + 7);
+            }
+            return cols;
+        }, [R, y]);
+        const [tip, setTip] = useState(null);
+        const maxAbsPart = R && R.has ? Math.max(1, ...R.parts.map(p => Math.abs(p.delta))) : 1;
+        return (
+            <div className="glass-card p-5 md:p-8 rounded-2xl shadow-lg border border-slate-200 dark:border-transparent relative z-10" data-annual-card="1">
+                <div className="flex flex-wrap justify-between items-center gap-3">
+                    <button type="button" onClick={() => setOpen(o => !o)} className="flex-1 flex justify-between items-center text-left gap-3">
+                        <h3 className="text-xl md:text-2xl font-mono text-slate-800 dark:text-amber-600 uppercase tracking-wide md:tracking-widest font-extrabold whitespace-nowrap">年度成績單｜{y} <span className="hidden md:inline text-base opacity-70">Annual Report</span></h3>
+                        <span className="font-mono text-lg text-slate-500 dark:text-amber-500 whitespace-nowrap">{open ? '▲' : '▼'}<span className="hidden md:inline">{open ? ' 收合' : ' 展開'}</span></span>
+                    </button>
+                    {years.length > 1 && (
+                        <select value={y} onChange={(e) => { setYear(Number(e.target.value)); setTip(null); }} data-annual-year="1"
+                                className="px-3 py-2 rounded-lg border border-slate-300 dark:border-amber-600/60 bg-white dark:bg-black/40 text-slate-800 dark:text-amber-400 font-mono font-bold">
+                            {years.slice().reverse().map(v => <option key={v} value={v}>{v} 年</option>)}
+                        </select>
+                    )}
+                </div>
+                {open && R && !R.has && <div className="mt-4 text-sm text-slate-500">{y} 年沒有紀錄</div>}
+                {open && R && R.has && (
+                    <div data-annual-body="1">
+                        {section('總成績', (
+                            <div>
+                                <div className="rounded-xl p-4 md:p-5 border border-slate-200 dark:border-amber-400/20 bg-gradient-to-br from-slate-50 to-white dark:from-slate-900/70 dark:to-black/50 text-center">
+                                    <div className="text-xs text-slate-500 dark:text-amber-600/80 font-mono">總資產 {R.open.date} → {R.close.date}</div>
+                                    <div className="mt-1 font-mono font-extrabold text-lg md:text-2xl text-slate-800 dark:text-amber-300">{Math.round(R.open.total).toLocaleString()} → {Math.round(R.close.total).toLocaleString()}</div>
+                                    <div className={'mt-2 font-mono font-extrabold text-3xl md:text-5xl ' + tone(R.growth)} data-annual-growth="1">{pct(R.growthRet)}</div>
+                                    <div className={'mt-1 font-mono font-bold ' + tone(R.growth)}>{money(R.growth)}</div>
+                                    {R.partial && <div className="mt-1 text-[11px] text-slate-500">今年才開始記錄，從第一筆算起</div>}
+                                </div>
+                                <div className="grid grid-cols-2 gap-3 mt-3">
+                                    {tile('扣本金進出報酬（參考）', pct(R.trueRet), R.benchCount ? R.benchCount + ' 筆有大盤資料' : '無大盤資料', R.trueRet == null ? 'text-slate-400' : tone(R.trueRet))}
+                                    {tile('vs 大盤（參考）', pct(R.excess), R.bmRet == null ? null : '大盤組合 ' + pct(R.bmRet), R.excess == null ? 'text-slate-400' : tone(R.excess))}
+                                </div>
+                            </div>
+                        ))}
+                        {section('月份表現', (
+                            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                                {tile('勝率', R.monthStats.winRate == null ? '—' : (R.monthStats.winRate * 100).toFixed(0) + '%', R.monthStats.winCount + ' / ' + R.monthStats.validCount + ' 個月')}
+                                {tile('最佳月', R.monthStats.maxGain ? wan(R.monthStats.maxGain.pnl) : '—', R.monthStats.maxGain ? R.monthStats.maxGain.ym + '　' + pct(R.monthStats.maxGain.ret) : null, R.monthStats.maxGain ? tone(1) : 'text-slate-400')}
+                                {tile('最差月', R.monthStats.maxLoss ? wan(R.monthStats.maxLoss.pnl) : '—', R.monthStats.maxLoss ? R.monthStats.maxLoss.ym + '　' + pct(R.monthStats.maxLoss.ret) : null, R.monthStats.maxLoss ? tone(-1) : 'text-slate-400')}
+                                {tile('最長連勝', R.winStreak + ' 個月', R.winStreakEnd ? '到 ' + R.winStreakEnd : null)}
+                            </div>
+                        ))}
+                        {section('全年熱力圖', (
+                            <div>
+                                <div className="flex gap-[2px] w-full" data-annual-heat="1">
+                                    {heat.map((col, ci) => (
+                                        <div key={ci} className="flex-1 flex flex-col gap-[2px] min-w-0">
+                                            <div className="h-3 text-[8px] leading-3 text-slate-400 font-mono overflow-visible whitespace-nowrap">{col[0].mLabel || ''}</div>
+                                            {col.map(c => (
+                                                <div key={c.key} className="w-full rounded-[2px] cursor-pointer" style={{ aspectRatio: '1 / 1', background: !c.inY ? 'transparent' : c.rec ? bg(c.rec.flow ? null : c.rec.ret) : 'rgba(148,163,184,0.08)', outline: tip && c.rec && tip.ts === c.rec.ts ? '1.5px solid #f59e0b' : 'none' }}
+                                                     onClick={() => c.rec && setTip(t => t && t.ts === c.rec.ts ? null : c.rec)}></div>
+                                            ))}
+                                        </div>
+                                    ))}
+                                </div>
+                                <div className="mt-2 min-h-[1.5rem] text-xs font-mono text-center" data-annual-tip="1">
+                                    {tip ? <span>{tip.date}　總資產 {(tip.total / 10000).toFixed(1)}萬　<span className={tone(tip.pnl)}>{tip.pnl == null ? '—' : wan(tip.pnl)}　{pct(tip.ret)}</span>{tip.flow ? '（判定為本金進出）' : ''}</span>
+                                         : <span className="text-slate-500">點格子看當天；紅漲綠跌，顏色越深漲跌越大，共 {R.recordDays} 天有紀錄</span>}
+                                </div>
+                            </div>
+                        ))}
+                        {section('部位貢獻', (
+                            <div className="space-y-3">
+                                {R.parts.map(p => (
+                                    <div key={p.key}>
+                                        <div className="flex justify-between text-sm font-mono">
+                                            <span className="font-bold text-slate-700 dark:text-amber-300">{p.label}</span>
+                                            <span className={'font-bold ' + tone(p.delta)}>{wan(p.delta)}{R.growth !== 0 ? '　占 ' + (p.delta / R.growth * 100).toFixed(0) + '%' : ''}</span>
+                                        </div>
+                                        <div className="mt-1 h-2 rounded-full bg-slate-200/60 dark:bg-slate-800 overflow-hidden">
+                                            <div className={'h-full rounded-full ' + (p.delta >= 0 ? 'bg-rose-500' : 'bg-emerald-500')} style={{ width: (Math.abs(p.delta) / maxAbsPart * 100) + '%' }}></div>
+                                        </div>
+                                        <div className="text-[11px] font-mono text-slate-500 mt-0.5">{(p.open / 10000).toFixed(1)}萬 → {(p.close / 10000).toFixed(1)}萬</div>
+                                    </div>
+                                ))}
+                            </div>
+                        ))}
+                        {section('風險體檢', (
+                            <div>
+                                <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+                                    {tile('最大回撤', R.drawdown ? pct(R.drawdown.depth) : '0%', R.drawdown ? R.drawdown.peak.slice(5) + ' → ' + R.drawdown.trough.slice(5) + '（' + R.drawdown.days + ' 天）' : '全年沒有回落', R.drawdown ? 'text-green-500' : 'text-slate-400')}
+                                    {tile('回撤收復', R.drawdown ? (R.drawdown.recovered || '尚未收復') : '—', R.drawdown && R.drawdown.recovered ? '回到前高' : null)}
+                                    {tile('最佳單日', R.bestDay ? wan(R.bestDay.pnl) : '—', R.bestDay ? R.bestDay.date.slice(5) + '　' + pct(R.bestDay.ret) : null, R.bestDay ? tone(1) : 'text-slate-400')}
+                                    {tile('最差單日', R.worstDay ? wan(R.worstDay.pnl) : '—', R.worstDay ? R.worstDay.date.slice(5) + '　' + pct(R.worstDay.ret) : null, R.worstDay ? tone(-1) : 'text-slate-400')}
+                                </div>
+                                {R.milestones.length > 0 && (
+                                    <div className="mt-4">
+                                        <div className="text-xs text-slate-500 dark:text-amber-600/80 mb-2">里程碑（首次站上）</div>
+                                        <div className="flex flex-wrap gap-2">
+                                            {R.milestones.map(m => (
+                                                <span key={m.level} className="px-3 py-1 rounded-full text-xs font-mono font-bold border border-amber-400/50 text-slate-700 dark:text-amber-300 bg-amber-100/40 dark:bg-amber-500/10">{(m.level / 10000).toLocaleString()}萬　{m.date.slice(5)}</span>
+                                            ))}
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        ))}
+                        <div className="text-xs text-slate-500 dark:text-amber-600/80 mt-6 leading-relaxed">
+                            總資產成長含入金與增貸。扣本金進出報酬、vs 大盤與資料庫年度超額同一套規則（單筆變動超過 15% 或手動清單視為本金進出）。最大回撤、最佳／最差單日也排除本金進出日。
+                        </div>
                     </div>
                 )}
             </div>
@@ -10116,6 +10376,8 @@ Build the wall first. Attack second.`)}
                 </div>
 
                 <MonthlyPnlCard data={data} cacheStatus={cacheStatus} />
+
+                <AnnualReportCard data={data} />
 
                 <div className="glass-card p-10 rounded-2xl stagger-3 relative z-10 overflow-hidden group shadow-lg border border-slate-200 dark:border-transparent">
                     <h3 className="text-3xl font-mono text-slate-800 dark:text-amber-600 mb-8 uppercase tracking-widest font-extrabold relative z-10 vibe-hover-text">資料庫 Archives</h3>

@@ -179,6 +179,14 @@ const chk = (n, ok, detail) => { count++; if (!ok) fail++; console.log('   ', n.
       chk('按部位明細開啟月份明細', await page.locator('[data-pnl-detail]').count() > 0);
       await page.keyboard.press('Escape'); await page.waitForTimeout(300);
     }
+    // 2027-01-01 年度成績單：展開後有內容或「沒有紀錄」提示，且不報錯
+    const annualToggle = page.locator('[data-annual-card] button', { hasText: '▼' }).first();
+    chk('年度成績單卡存在', await annualToggle.count() > 0);
+    if (await annualToggle.count()) {
+      await annualToggle.click().catch(() => {}); await page.waitForTimeout(800);
+      const txt = await page.locator('[data-annual-card]').innerText().catch(() => '');
+      chk('年度成績單展開有內容', /總成績|沒有紀錄/.test(txt));
+    }
     await ctx.close();
   }
 

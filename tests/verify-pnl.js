@@ -20,7 +20,7 @@ const chk = (n, a, e) => {
 const slice = (from, to) => { const i = H.indexOf(from); if (i < 0) throw new Error('anchor missing: ' + from); return H.slice(i, H.indexOf(to, i + from.length)); };
 
 const M = eval(slice('    const PNL_RANGES', '    const MonthlyPnlCard')
-  + '; ({ buildMonthlyPnl, buildMonthDetails, buildDailyCalendar, pnlDayTs, PNL_RANGES, PNL_RANGE_KEY })');
+  + '; ({ buildMonthlyPnl, buildMonthDetails, buildDailyCalendar, buildAnnualReport, pnlDayTs, PNL_RANGES, PNL_RANGE_KEY })');
 const TODAY = new Date(2026, 0, 15);
 
 const asset = [
@@ -142,6 +142,39 @@ chk('第一筆無前期 → 損益 null', cellOf(C11, '11/27').rec.pnl, null);
 chk('無前期月損益 null', C11.monthSpan.pnl, null);
 chk('無紀錄月份', M.buildDailyCalendar(DC, 2026, 10).monthSpan.has, false);
 const dcBefore = JSON.stringify(DC); M.buildDailyCalendar(DC, 2026, 12);
+
+console.log('【年度成績單 buildAnnualReport】');
+const AR = [
+  { 日期: '2025/12/31', 總資產: 1000000, 台股: 600000, 美股: 300000, 加密貨幣: 100000 },
+  { 日期: '2026/01/05', 總資產: 1100000, 台股: 650000, 美股: 330000, 加密貨幣: 120000, bmAlpha: 5, bmMix: 5 },
+  { 日期: '2026/01/06', 總資產: 990000, 台股: 600000, 美股: 300000, 加密貨幣: 90000, bmAlpha: -8, bmMix: -2 },
+  { 日期: '2026/02/02', 總資產: 1400000, 台股: 900000, 美股: 380000, 加密貨幣: 120000, bmAlpha: 40, bmMix: 1.41 },
+  { 日期: '2026/03/02', 總資產: 1540000, 台股: 1000000, 美股: 400000, 加密貨幣: 140000, bmAlpha: 5, bmMix: 5 },
+  { 日期: '2026/12/31', 總資產: 2100000, 台股: 1300000, 美股: 500000, 加密貨幣: 300000 }
+];
+const Y = M.buildAnnualReport(AR, 2026, new Date(2027, 0, 1));
+chk('年份清單', Y.years.join(','), '2025,2026');
+chk('有資料', Y.has, true);
+chk('年初取上年底', Y.open.total, 1000000);
+chk('年底取最後一筆', Y.close.total, 2100000);
+chk('資產成長（含入金）', Y.growth, 1100000);
+chk('資產成長率', Y.growthRet.toFixed(2), '1.10');
+chk('扣本金進出報酬（排除 >15%）', Y.trueRet.toFixed(4), (1.1 * 0.9 * 1.1 - 1).toFixed(4));
+chk('排除筆數', Y.excluded, 1);
+chk('vs 大盤', Y.excess.toFixed(4), ((1.1 * 0.9 * 1.1) / (1.05 * 0.98 * 1.05) - 1).toFixed(4));
+chk('最大回撤（1/5 峰 → 1/6 谷）', Y.drawdown.depth.toFixed(2), '-0.10');
+chk('回撤峰日', Y.drawdown.peak, '2026/01/05');
+chk('回撤未收復（排除本金進出後 1.089 < 前高 1.1）', Y.drawdown.recovered, null);
+chk('最佳單日不含本金進出日（12/31 +36% 視為入金）', Y.bestDay.date, '2026/03/02');
+chk('最差單日', Y.worstDay.date, '2026/01/06');
+chk('台股貢獻', Y.parts[0].delta, 700000);
+chk('加密貢獻', Y.parts[2].delta, 200000);
+chk('里程碑 200 萬', Y.milestones.map(m => m.level + '@' + m.date).join(','), '2000000@2026/12/31');
+chk('月份勝率來自每月損益', Y.monthStats.validCount, 4);
+chk('無紀錄年份', M.buildAnnualReport(AR, 2024, new Date(2027, 0, 1)).has, false);
+const Y25 = M.buildAnnualReport(AR, 2025, new Date(2027, 0, 1));
+chk('首年無前期 → partial', Y25.partial, true);
+chk('首年第一筆不算里程碑', Y25.milestones.length, 0);
 chk('不改輸入陣列（月曆）', JSON.stringify(DC) === dcBefore, true);
 
 console.log('【其他】');
