@@ -447,7 +447,7 @@
     const { useState, useEffect, useRef, useMemo, Fragment } = React;
 
     // 網頁版本時間：每次改版務必手動更新（不是頁面載入時間，是程式碼最後修改時間）
-    const APP_VERSION = '2027/01/01 10:41';
+    const APP_VERSION = '2027/01/01 11:29';
 
     /* ===================================================================
        共用工具
@@ -10413,9 +10413,9 @@ Build the wall first. Attack second.`)}
                     </div>
                 </div>
 
-                <MonthlyPnlCard data={data} cacheStatus={cacheStatus} />
-
                 <AnnualReportCard data={data} />
+
+                <MonthlyPnlCard data={data} cacheStatus={cacheStatus} />
 
                 <div className="glass-card p-10 rounded-2xl stagger-3 relative z-10 overflow-hidden group shadow-lg border border-slate-200 dark:border-transparent">
                     <h3 className="text-3xl font-mono text-slate-800 dark:text-amber-600 mb-8 uppercase tracking-widest font-extrabold relative z-10 vibe-hover-text">資料庫 Archives</h3>
